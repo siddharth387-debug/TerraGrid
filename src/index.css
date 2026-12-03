@@ -1,0 +1,76 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #F6F6F1;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #EFEFE8;
+  --color-ink: #1C2314;
+  --color-ink-muted: #525E44;
+  --color-border-hairline: #D4DACB;
+  --color-olive-900: #273317;
+  --color-olive-700: #3E5123;
+  --color-olive-600: #4C6429;
+  --color-olive-100: #EBF0E2;
+  --color-amber-signal: #B87314;
+  --color-teal-signal: #1F6878;
+  --color-crimson-signal: #B9382C;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* MapLibre popup styling aligned to TerraGrid AI olive-alabaster palette */
+.maplibregl-popup-content {
+  border-radius: 10px !important;
+  border: 1px solid #d4dacb !important;
+  box-shadow: 0 8px 24px rgba(28, 35, 20, 0.12) !important;
+  padding: 12px 14px !important;
+  font-family: var(--font-sans) !important;
+  color: #1c2314 !important;
+  background: #ffffff !important;
+}
+
+.maplibregl-popup-close-button {
+  padding: 4px 8px !important;
+  color: #525e44 !important;
+  font-size: 16px !important;
+}
+
+.maplibregl-ctrl-group {
+  border-radius: 8px !important;
+  border: 1px solid #d4dacb !important;
+  box-shadow: 0 2px 8px rgba(28, 35, 20, 0.08) !important;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

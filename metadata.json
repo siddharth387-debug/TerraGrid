@@ -1,0 +1,6 @@
+{
+  "name": "TerraGrid AI",
+  "description": "Geospatial renewable energy and grid infrastructure intelligence powered by MapLibre GL, NASA POWER, NREL, Global Energy Monitor, and Gemini function calling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
