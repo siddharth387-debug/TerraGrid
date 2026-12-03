@@ -3,6 +3,7 @@ import {
   fetchNasaPowerSolarWind,
   fetchNrelResourceData,
   geocodeQuery,
+  getEnrichedSpatialIntel,
   queryGridSubstations,
   reverseGeocode,
   searchGemPowerPlants,
@@ -144,6 +145,217 @@ function clampLon(v: unknown, fallback: number): number {
   return Math.max(-180, Math.min(180, n));
 }
 
+function getModelFallbackChain(): string[] {
+  return Array.from(
+    new Set(
+      [
+        process.env.GEMINI_MODEL?.trim(),
+        'gemini-4-hydrogen',
+        'gemini-3.8-flash',
+        'gemini-4-argon',
+        'gemini-2.5-flash',
+      ].filter((m): m is string => Boolean(m))
+    )
+  );
+}
+
+function formatGeminiErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Gemini orchestration error');
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string; code?: number; status?: string } };
+    if (parsed?.error?.message) {
+      return parsed.error.message;
+    }
+  } catch {
+    // Not raw JSON
+  }
+  return raw;
+}
+
+function isTransientOrModelError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('404') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('overloaded') ||
+    msg.includes('not_found') ||
+    msg.includes('timed out')
+  );
+}
+
+async function generateWithModelFallback(
+  ai: GoogleGenAI,
+  contents: Content[],
+  systemInstruction: string
+) {
+  const models = getModelFallbackChain();
+  let lastError: unknown;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    try {
+      return await ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          systemInstruction,
+          tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+        },
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isTransientOrModelError(err)) {
+        throw err;
+      }
+      if (i < models.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(formatGeminiErrorMessage(lastError));
+}
+
+function extractCandidatePlaceName(message: string): string | null {
+  const trimmed = message.trim();
+  if (!trimmed) return null;
+
+  // Direct place name or "lat, lon"
+  if (trimmed.length <= 60 && !trimmed.includes('?') && trimmed.split(/\s+/).length <= 5) {
+    const lower = trimmed.toLowerCase();
+    const genericWords = ['evaluate', 'analyze', 'check', 'status', 'plants', 'substations', 'solar', 'wind', 'here', 'this site'];
+    if (!genericWords.some((w) => lower === w)) {
+      return trimmed;
+    }
+  }
+
+  const patternMatch = trimmed.match(/\b(?:at|in|near|for|geocode|compare)\s+([A-Z][a-zA-Z0-9\s,.-]{2,45})/);
+  if (patternMatch?.[1]) {
+    return patternMatch[1].replace(/[?.!]+$/, '').trim();
+  }
+  return null;
+}
+
+async function runDeterministicFallback(
+  input: ChatTurnInput,
+  reason: string
+): Promise<ChatTurnResult> {
+  const traces: ToolTrace[] = [];
+  let targetCoords: Coordinates = { ...input.activeCoordinates };
+
+  const placeQuery = extractCandidatePlaceName(input.message);
+  if (placeQuery) {
+    const geoStart = Date.now();
+    try {
+      const geo = await geocodeQuery(placeQuery);
+      if (geo.results[0]) {
+        targetCoords = { lat: geo.results[0].lat, lon: geo.results[0].lon };
+        traces.push({
+          id: `fallback-geo`,
+          toolName: 'geocode_location',
+          sourceName: 'Geocoding Service',
+          cacheStatus: geo.cached ? 'HIT' : 'MISS',
+          durationMs: Date.now() - geoStart,
+          summary: `${geo.results[0].name} -> ${targetCoords.lat}, ${targetCoords.lon}`,
+          args: { query: placeQuery },
+        });
+      }
+    } catch {
+      // Fall back to active pinned coordinates when message isn't a location
+    }
+  }
+
+  const intelStart = Date.now();
+  const payload = await getEnrichedSpatialIntel(targetCoords.lat, targetCoords.lon, 120);
+  const elapsed = Date.now() - intelStart;
+
+  if (payload.nasaPower) {
+    traces.push({
+      id: 'fallback-nasa',
+      toolName: 'fetch_nasa_power_solar_wind',
+      sourceName: 'NASA POWER Solar & Wind API',
+      cacheStatus: payload.nasaPower.cached ? 'HIT' : 'MISS',
+      durationMs: elapsed,
+      summary: `GHI ${payload.nasaPower.annualGhiKwhM2Day} kWh/m2/d · Wind ${payload.nasaPower.annualWindSpeed50m} m/s`,
+      args: { lat: targetCoords.lat, lon: targetCoords.lon },
+    });
+  }
+  if (payload.nrelResource) {
+    traces.push({
+      id: 'fallback-nrel',
+      toolName: 'fetch_nrel_resource_assessment',
+      sourceName: 'NREL Resource Data',
+      cacheStatus: payload.nrelResource.cached ? 'HIT' : 'MISS',
+      durationMs: elapsed,
+      summary: `PV CF ${payload.nrelResource.pvCapacityFactorPct}% · Wind CF ${payload.nrelResource.windCapacityFactorPct}%`,
+      args: { lat: targetCoords.lat, lon: targetCoords.lon },
+    });
+  }
+  traces.push({
+    id: 'fallback-gem',
+    toolName: 'search_gem_power_plants',
+    sourceName: 'Global Energy Monitor Plant DB',
+    cacheStatus: 'MISS',
+    durationMs: elapsed,
+    summary: `${payload.powerPlants.length} plants within ${payload.radiusKm} km`,
+    args: { lat: targetCoords.lat, lon: targetCoords.lon, radiusKm: payload.radiusKm },
+  });
+  traces.push({
+    id: 'fallback-subs',
+    toolName: 'query_grid_substations',
+    sourceName: 'Grid Substation Registry',
+    cacheStatus: 'MISS',
+    durationMs: elapsed,
+    summary: payload.substations[0]
+      ? `${payload.substations.length} substations · Nearest ${
+          payload.substations[0].voltageKv !== null ? `${payload.substations[0].voltageKv}kV` : 'Unrated'
+        } (${payload.substations[0].distanceKm} km)`
+      : 'No substations found in radius',
+    args: { lat: targetCoords.lat, lon: targetCoords.lon, radiusKm: payload.radiusKm },
+  });
+
+  const nearestSub = payload.substations[0];
+  const topPlants = payload.powerPlants
+    .slice(0, 4)
+    .map(
+      (p) =>
+        `- **${p.name}** (${p.fuelType}) — ${p.capacityMw !== null ? `${p.capacityMw} MW` : 'Unrated'}, ${p.distanceKm} km`
+    )
+    .join('\n');
+
+  const replyLines = [
+    `### ${payload.locationLabel || `${targetCoords.lat.toFixed(4)}, ${targetCoords.lon.toFixed(4)}`}`,
+    `*Note: Gemini LLM is temporarily under high demand (${reason}), so TerraGrid executed a direct geospatial assessment across its live data connectors.*`,
+    '',
+    '### Solar & Wind Resource Summary',
+    payload.nasaPower
+      ? `- **NASA POWER (${payload.nasaPower.dataQuality.toUpperCase()}):** Annual GHI **${payload.nasaPower.annualGhiKwhM2Day} kWh/m²/day**, 50m wind **${payload.nasaPower.annualWindSpeed50m} m/s**, ambient temp **${payload.nasaPower.annualTempC}°C**`
+      : '- **NASA POWER:** Unavailable',
+    payload.nrelResource
+      ? `- **NREL Resource Model (${payload.nrelResource.dataQuality.toUpperCase()}):** **${payload.nrelResource.primaryResource}** — Solar PV CF **${payload.nrelResource.pvCapacityFactorPct}%** (${payload.nrelResource.estimatedPvYieldMwhPerMw} MWh/MW, est. $${payload.nrelResource.estimatedSolarLcoeUsdMwh}/MWh), Wind CF **${payload.nrelResource.windCapacityFactorPct}%** (${payload.nrelResource.estimatedWindYieldMwhPerMw} MWh/MW, est. $${payload.nrelResource.estimatedWindLcoeUsdMwh}/MWh)`
+      : '- **NREL Resource Model:** Unavailable',
+    '',
+    '### Grid & Generation Proximity (120 km radius)',
+    nearestSub
+      ? `- **Nearest Substation:** **${nearestSub.name}** — ${
+          nearestSub.voltageKv !== null ? `${nearestSub.voltageKv} kV` : 'Unrated'
+        }, **${nearestSub.distanceKm} km** (${nearestSub.operator})`
+      : '- **Nearest Substation:** None found within 120 km',
+    `- **Nearby Power Plants:** **${payload.powerPlants.length}** identified`,
+    topPlants || '- No cataloged or OSM plants found within 120 km.',
+  ];
+
+  return {
+    reply: replyLines.join('\n'),
+    toolTraces: traces,
+    spatialPayload: payload,
+  };
+}
+
 export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<ChatTurnResult> {
   const ai = getGeminiClient();
 
@@ -182,14 +394,15 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
   let usedTools = false;
 
   for (let step = 0; step < 5; step++) {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents,
-      config: {
-        systemInstruction,
-        tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-      },
-    });
+    let response;
+    try {
+      response = await generateWithModelFallback(ai, contents, systemInstruction);
+    } catch (err) {
+      if (isTransientOrModelError(err)) {
+        return await runDeterministicFallback(input, formatGeminiErrorMessage(err));
+      }
+      throw new Error(formatGeminiErrorMessage(err));
+    }
 
     const candidateContent = response.candidates?.[0]?.content;
     const functionCalls = response.functionCalls;

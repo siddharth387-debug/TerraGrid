@@ -167,7 +167,13 @@ export function createApiApp(): express.Express {
       });
       res.json(result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gemini orchestration error';
+      let msg = err instanceof Error ? err.message : 'Gemini orchestration error';
+      try {
+        const parsed = JSON.parse(msg) as { error?: { message?: string } };
+        if (parsed?.error?.message) msg = parsed.error.message;
+      } catch {
+        // Not JSON
+      }
       const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
       res.status(status).json({ error: msg });
     }

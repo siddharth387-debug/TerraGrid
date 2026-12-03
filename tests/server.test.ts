@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApiApp } from '../server/app.ts';
-import { haversineKm } from '../server/connectors.ts';
+import { geocodeQuery, haversineKm } from '../server/connectors.ts';
 import { spatialCache } from '../server/spatialCache.ts';
 
 async function withServer(run: (baseUrl: string) => Promise<void>): Promise<void> {
@@ -24,6 +24,14 @@ test('haversineKm computes accurate geodesic distance', () => {
   const km = haversineKm(27.539, 71.915, 27.512, 71.884);
   assert.ok(km > 3 && km < 5, `Expected ~4.3 km, got ${km}`);
   assert.equal(haversineKm(35.011, -117.328, 35.011, -117.328), 0);
+});
+
+test('geocodeQuery resolves Tirunelveli including fallback matching', async () => {
+  const geo = await geocodeQuery('tirunelveli');
+  assert.ok(geo.results.length > 0);
+  const first = geo.results[0];
+  assert.ok(first.lat > 8 && first.lat < 9.5, `Expected Tirunelveli lat ~8.7, got ${first.lat}`);
+  assert.ok(first.lon > 77 && first.lon < 78.5, `Expected Tirunelveli lon ~77.7, got ${first.lon}`);
 });
 
 test('spatialCache tracks entries, hits, misses, and clear', () => {

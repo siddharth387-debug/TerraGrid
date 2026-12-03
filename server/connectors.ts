@@ -42,6 +42,129 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   }
 }
 
+async function geocodeWithNominatim(query: string): Promise<GeocodeResult[]> {
+  const url = new URL('https://nominatim.openstreetmap.org/search');
+  url.searchParams.set('format', 'jsonv2');
+  url.searchParams.set('addressdetails', '1');
+  url.searchParams.set('accept-language', 'en');
+  url.searchParams.set('limit', '5');
+  url.searchParams.set('q', query);
+
+  const res = await fetchWithTimeout(
+    url.toString(),
+    {
+      headers: {
+        'User-Agent': 'TerraGrid-AI/1.0 (+https://github.com/siddharth387-debug/TerraGrid)',
+        Accept: 'application/json',
+      },
+    },
+    4000
+  );
+  if (!res.ok) return [];
+
+  const data = (await res.json()) as Array<{
+    display_name: string;
+    name?: string;
+    lat: string;
+    lon: string;
+    address?: { country?: string; state?: string; region?: string };
+  }>;
+  if (!Array.isArray(data) || data.length === 0) return [];
+
+  return data.map((item) => ({
+    name: item.name || item.display_name.split(',')[0] || query,
+    displayName: item.display_name,
+    lat: Number(Number(item.lat).toFixed(6)),
+    lon: Number(Number(item.lon).toFixed(6)),
+    country: item.address?.country,
+    region: item.address?.state || item.address?.region,
+    source: 'OpenStreetMap Nominatim Geocoder',
+  }));
+}
+
+async function geocodeWithOpenMeteo(query: string): Promise<GeocodeResult[]> {
+  const candidates = [query];
+  const commaFirst = query.split(',')[0]?.trim();
+  if (commaFirst && commaFirst.length >= 2 && commaFirst !== query) {
+    candidates.push(commaFirst);
+  }
+
+  for (const candidate of candidates) {
+    const url = new URL('https://geocoding-api.open-meteo.com/v1/search');
+    url.searchParams.set('name', candidate);
+    url.searchParams.set('count', '5');
+    url.searchParams.set('language', 'en');
+    url.searchParams.set('format', 'json');
+
+    const res = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' } }, 4000);
+    if (!res.ok) continue;
+
+    const json = (await res.json()) as {
+      results?: Array<{
+        name: string;
+        latitude: number;
+        longitude: number;
+        country?: string;
+        admin1?: string;
+        admin2?: string;
+      }>;
+    };
+    if (Array.isArray(json.results) && json.results.length > 0) {
+      return json.results.map((item) => {
+        const parts = [item.name, item.admin1, item.country].filter(Boolean);
+        return {
+          name: item.name,
+          displayName: parts.join(', '),
+          lat: Number(item.latitude.toFixed(6)),
+          lon: Number(item.longitude.toFixed(6)),
+          country: item.country,
+          region: item.admin1 || item.admin2,
+          source: 'Open-Meteo Geocoding API',
+        };
+      });
+    }
+  }
+  return [];
+}
+
+async function geocodeWithPhoton(query: string): Promise<GeocodeResult[]> {
+  const url = new URL('https://photon.komoot.io/api/');
+  url.searchParams.set('q', query);
+  url.searchParams.set('limit', '5');
+  url.searchParams.set('lang', 'en');
+
+  const res = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' } }, 4000);
+  if (!res.ok) return [];
+
+  const json = (await res.json()) as {
+    features?: Array<{
+      geometry?: { coordinates?: [number, number] };
+      properties?: { name?: string; state?: string; country?: string; city?: string };
+    }>;
+  };
+  const features = json.features || [];
+  const mapped: GeocodeResult[] = [];
+  for (const f of features) {
+    const coords = f.geometry?.coordinates;
+    if (!coords || coords.length < 2) continue;
+    const props = f.properties || {};
+    const name = props.name || props.city || query;
+    const displayName = [props.name, props.city !== props.name ? props.city : undefined, props.state, props.country]
+      .filter(Boolean)
+      .join(', ');
+    mapped.push({
+      name,
+      displayName: displayName || name,
+      lat: Number(coords[1].toFixed(6)),
+      lon: Number(coords[0].toFixed(6)),
+      country: props.country,
+      region: props.state,
+      source: 'Photon OSM Geocoder',
+    });
+  }
+  return mapped;
+}
+
 export async function geocodeQuery(query: string): Promise<{ results: GeocodeResult[]; cached: boolean }> {
   const trimmed = query.trim();
   if (!trimmed) {
@@ -68,62 +191,30 @@ export async function geocodeQuery(query: string): Promise<{ results: GeocodeRes
     return { results: cachedVal, cached: true };
   }
 
-  // Check preset match first if exact hub name
+  const providers = [geocodeWithNominatim, geocodeWithOpenMeteo, geocodeWithPhoton];
+  for (const provider of providers) {
+    try {
+      const results = await provider(trimmed);
+      if (results.length > 0) {
+        spatialCache.set(
+          cacheKey,
+          'Geocoding Service',
+          spatialCache.formatGridCell(results[0].lat, results[0].lon),
+          results,
+          `${results[0].name} (${results[0].lat}, ${results[0].lon})`
+        );
+        return { results, cached: false };
+      }
+    } catch {
+      // Continue to next geocoding provider
+    }
+  }
+
   const hubMatches = PRESET_ENERGY_HUBS.filter(
     (h) =>
       h.name.toLowerCase().includes(trimmed.toLowerCase()) ||
       h.displayName.toLowerCase().includes(trimmed.toLowerCase())
   );
-
-  try {
-    const url = new URL('https://nominatim.openstreetmap.org/search');
-    url.searchParams.set('format', 'jsonv2');
-    url.searchParams.set('addressdetails', '1');
-    url.searchParams.set('limit', '5');
-    url.searchParams.set('q', trimmed);
-
-    const res = await fetchWithTimeout(
-      url.toString(),
-      {
-        headers: {
-          'User-Agent': 'TerraGrid-AI/1.0 (geospatial-energy-intelligence)',
-          Accept: 'application/json',
-        },
-      },
-      5500
-    );
-
-    if (res.ok) {
-      const data = (await res.json()) as Array<{
-        display_name: string;
-        name?: string;
-        lat: string;
-        lon: string;
-        address?: { country?: string; state?: string; region?: string };
-      }>;
-      if (Array.isArray(data) && data.length > 0) {
-        const mapped: GeocodeResult[] = data.map((item) => ({
-          name: item.name || item.display_name.split(',')[0] || trimmed,
-          displayName: item.display_name,
-          lat: Number(Number(item.lat).toFixed(6)),
-          lon: Number(Number(item.lon).toFixed(6)),
-          country: item.address?.country,
-          region: item.address?.state || item.address?.region,
-          source: 'OpenStreetMap Nominatim Geocoder',
-        }));
-        spatialCache.set(
-          cacheKey,
-          'Geocoding Service',
-          spatialCache.formatGridCell(mapped[0].lat, mapped[0].lon),
-          mapped,
-          `${mapped[0].name} (${mapped[0].lat}, ${mapped[0].lon})`
-        );
-        return { results: mapped, cached: false };
-      }
-    }
-  } catch {
-    // Fallback to preset hub matches below
-  }
 
   if (hubMatches.length > 0) {
     spatialCache.set(
@@ -150,6 +241,7 @@ export async function reverseGeocode(lat: number, lon: number): Promise<{ result
   try {
     const url = new URL('https://nominatim.openstreetmap.org/reverse');
     url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('accept-language', 'en');
     url.searchParams.set('lat', lat.toFixed(6));
     url.searchParams.set('lon', lon.toFixed(6));
     url.searchParams.set('zoom', '8');
@@ -158,11 +250,11 @@ export async function reverseGeocode(lat: number, lon: number): Promise<{ result
       url.toString(),
       {
         headers: {
-          'User-Agent': 'TerraGrid-AI/1.0 (geospatial-energy-intelligence)',
+          'User-Agent': 'TerraGrid-AI/1.0 (+https://github.com/siddharth387-debug/TerraGrid)',
           Accept: 'application/json',
         },
       },
-      4500
+      3500
     );
 
     if (res.ok) {
@@ -181,6 +273,39 @@ export async function reverseGeocode(lat: number, lon: number): Promise<{ result
           country: data.address?.country,
           region: data.address?.state || data.address?.county,
           source: 'OpenStreetMap Nominatim',
+        };
+        spatialCache.set(cacheKey, 'Geocoding Service', cell, result, result.displayName);
+        return { result, cached: false };
+      }
+    }
+  } catch {
+    // Fall back to BigDataCloud reverse geocoder below
+  }
+
+  try {
+    const bdcUrl = new URL('https://api.bigdatacloud.net/data/reverse-geocode-client');
+    bdcUrl.searchParams.set('latitude', lat.toFixed(6));
+    bdcUrl.searchParams.set('longitude', lon.toFixed(6));
+    bdcUrl.searchParams.set('localityLanguage', 'en');
+
+    const res = await fetchWithTimeout(bdcUrl.toString(), { headers: { Accept: 'application/json' } }, 3500);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        city?: string;
+        locality?: string;
+        principalSubdivision?: string;
+        countryName?: string;
+      };
+      const parts = [data.city || data.locality, data.principalSubdivision, data.countryName].filter(Boolean);
+      if (parts.length > 0) {
+        const result: GeocodeResult = {
+          name: data.city || data.locality || data.principalSubdivision || data.countryName || 'Site',
+          displayName: parts.join(', '),
+          lat: Number(lat.toFixed(6)),
+          lon: Number(lon.toFixed(6)),
+          country: data.countryName,
+          region: data.principalSubdivision,
+          source: 'BigDataCloud Reverse Geocoder',
         };
         spatialCache.set(cacheKey, 'Geocoding Service', cell, result, result.displayName);
         return { result, cached: false };

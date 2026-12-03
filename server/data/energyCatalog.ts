@@ -87,6 +87,15 @@ export const PRESET_ENERGY_HUBS: GeocodeResult[] = [
     region: 'Rajasthan',
     source: 'TerraGrid Hub Registry',
   },
+  {
+    name: 'Tirunelveli / Muppandal Wind Hub, India',
+    displayName: 'Tirunelveli & Muppandal Wind Corridor, Tamil Nadu, India',
+    lat: 8.7139,
+    lon: 77.7567,
+    country: 'India',
+    region: 'Tamil Nadu',
+    source: 'TerraGrid Hub Registry',
+  },
 ];
 
 export const GEM_PLANT_CATALOG: RawPlantSeed[] = [
