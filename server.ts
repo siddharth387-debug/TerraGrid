@@ -9,6 +9,41 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
+function startKeepAlivePing(): void {
+  if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_KEEP_ALIVE !== 'true') {
+    return;
+  }
+  const rawUrl = (
+    process.env.KEEP_ALIVE_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    process.env.APP_URL ||
+    ''
+  ).trim();
+  if (
+    !rawUrl ||
+    rawUrl === 'MY_APP_URL' ||
+    rawUrl.includes('localhost') ||
+    rawUrl.includes('127.0.0.1')
+  ) {
+    return;
+  }
+
+  const healthUrl = `${rawUrl.replace(/\/+$/, '')}/api/health`;
+  const intervalMs = Math.max(60_000, Number(process.env.KEEP_ALIVE_INTERVAL_MS) || 10 * 60 * 1000);
+
+  const timer = setInterval(() => {
+    fetch(healthUrl, {
+      headers: { 'User-Agent': 'TerraGrid-KeepAlive/1.0' },
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => {
+      // Ignore transient wake/network errors
+    });
+  }, intervalMs);
+
+  timer.unref();
+  console.log(`Keep-alive ping enabled for ${healthUrl} every ${Math.round(intervalMs / 1000)}s`);
+}
+
 async function startServer() {
   const app = createApiApp();
 
@@ -46,6 +81,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`TerraGrid AI Gateway listening on http://localhost:${PORT}`);
+    startKeepAlivePing();
   });
 }
 

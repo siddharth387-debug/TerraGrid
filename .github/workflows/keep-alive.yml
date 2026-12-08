@@ -1,0 +1,18 @@
+name: Keep Alive Health Ping
+
+on:
+  schedule:
+    # Runs every 10 minutes to help reduce cold starts on free hosting tiers
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    if: ${{ vars.APP_HEALTH_URL != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /api/health
+        run: |
+          status=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 25 "${{ vars.APP_HEALTH_URL }}")
+          echo "Health endpoint returned HTTP $status"
+          test "$status" -ge 200 -a "$status" -lt 400
