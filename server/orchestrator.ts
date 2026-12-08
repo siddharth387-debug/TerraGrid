@@ -28,6 +28,8 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      timeout: 10_000,
+      retryOptions: { attempts: 1 },
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -186,13 +188,18 @@ function isTransientOrModelError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
   return (
     isModelUnavailableError(err) ||
+    msg.includes('502') ||
     msg.includes('503') ||
+    msg.includes('504') ||
     msg.includes('429') ||
     msg.includes('unavailable') ||
     msg.includes('high demand') ||
     msg.includes('resource_exhausted') ||
     msg.includes('overloaded') ||
-    msg.includes('timed out')
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('abort') ||
+    msg.includes('fetch failed')
   );
 }
 
@@ -207,39 +214,27 @@ async function generateWithModelFallback(
 
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    const maxAttempts = i === 0 ? 2 : 1;
+    try {
+      return await ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          systemInstruction,
+          tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+        },
+      });
+    } catch (err) {
+      lastError = err;
+      const msg = formatGeminiErrorMessage(err);
+      errors.push(`${model}: ${msg}`);
 
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        return await ai.models.generateContent({
-          model,
-          contents,
-          config: {
-            systemInstruction,
-            tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-          },
-        });
-      } catch (err) {
-        lastError = err;
-        const msg = formatGeminiErrorMessage(err);
-        errors.push(`${model}: ${msg}`);
-
-        if (!isTransientOrModelError(err)) {
-          throw err;
-        }
-
-        const shouldRetrySameModel =
-          attempt + 1 < maxAttempts && !isModelUnavailableError(err);
-        if (shouldRetrySameModel) {
-          await new Promise((resolve) => setTimeout(resolve, 650));
-          continue;
-        }
-        break;
+      if (!isTransientOrModelError(err)) {
+        throw err;
       }
-    }
 
-    if (i < models.length - 1) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (i < models.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
     }
   }
 

@@ -5,8 +5,13 @@ export async function readJsonSafe<T>(res: Response): Promise<T> {
   if (!contentType.includes('application/json')) {
     const trimmed = text.trim();
     if (trimmed.startsWith('<')) {
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        throw new Error(
+          `Gateway temporarily unavailable (HTTP ${res.status}) — the server may be deploying or waking up. Please wait 15–30 seconds and retry.`
+        );
+      }
       throw new Error(
-        `API returned HTML instead of JSON (HTTP ${res.status}). Restart the dev server or check that the API gateway is running.`
+        `API returned HTML instead of JSON (HTTP ${res.status}). Check that the API gateway is running.`
       );
     }
     try {
