@@ -151,9 +151,9 @@ function getModelFallbackChain(): string[] {
       [
         process.env.GEMINI_MODEL?.trim(),
         'gemini-4-hydrogen',
+        'gemini-3.5-flash-lite',
         'gemini-3.8-flash',
         'gemini-4-argon',
-        'gemini-2.5-flash',
       ].filter((m): m is string => Boolean(m))
     )
   );
@@ -172,17 +172,26 @@ function formatGeminiErrorMessage(err: unknown): string {
   return raw;
 }
 
+function isModelUnavailableError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('404') ||
+    msg.includes('not_found') ||
+    msg.includes('no longer available') ||
+    msg.includes('deprecated')
+  );
+}
+
 function isTransientOrModelError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
   return (
+    isModelUnavailableError(err) ||
     msg.includes('503') ||
     msg.includes('429') ||
-    msg.includes('404') ||
     msg.includes('unavailable') ||
     msg.includes('high demand') ||
     msg.includes('resource_exhausted') ||
     msg.includes('overloaded') ||
-    msg.includes('not_found') ||
     msg.includes('timed out')
   );
 }
@@ -193,30 +202,48 @@ async function generateWithModelFallback(
   systemInstruction: string
 ) {
   const models = getModelFallbackChain();
+  const errors: string[] = [];
   let lastError: unknown;
 
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    try {
-      return await ai.models.generateContent({
-        model,
-        contents,
-        config: {
-          systemInstruction,
-          tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-        },
-      });
-    } catch (err) {
-      lastError = err;
-      if (!isTransientOrModelError(err)) {
-        throw err;
+    const maxAttempts = i === 0 ? 2 : 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction,
+            tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+          },
+        });
+      } catch (err) {
+        lastError = err;
+        const msg = formatGeminiErrorMessage(err);
+        errors.push(`${model}: ${msg}`);
+
+        if (!isTransientOrModelError(err)) {
+          throw err;
+        }
+
+        const shouldRetrySameModel =
+          attempt + 1 < maxAttempts && !isModelUnavailableError(err);
+        if (shouldRetrySameModel) {
+          await new Promise((resolve) => setTimeout(resolve, 650));
+          continue;
+        }
+        break;
       }
-      if (i < models.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 350));
-      }
+    }
+
+    if (i < models.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
 
+  console.warn('[TerraGrid Orchestrator] All Gemini models failed:', errors.join(' | '));
   throw lastError instanceof Error ? lastError : new Error(formatGeminiErrorMessage(lastError));
 }
 
@@ -244,6 +271,7 @@ async function runDeterministicFallback(
   input: ChatTurnInput,
   reason: string
 ): Promise<ChatTurnResult> {
+  console.warn('[TerraGrid Orchestrator] Using deterministic spatial fallback:', reason);
   const traces: ToolTrace[] = [];
   let targetCoords: Coordinates = { ...input.activeCoordinates };
 
@@ -329,7 +357,7 @@ async function runDeterministicFallback(
 
   const replyLines = [
     `### ${payload.locationLabel || `${targetCoords.lat.toFixed(4)}, ${targetCoords.lon.toFixed(4)}`}`,
-    `*Note: Gemini LLM is temporarily under high demand (${reason}), so TerraGrid executed a direct geospatial assessment across its live data connectors.*`,
+    '*Note: AI narrative synthesis is temporarily unavailable; displaying direct verified telemetry from TerraGrid\'s spatial connectors.*',
     '',
     '### Solar & Wind Resource Summary',
     payload.nasaPower
