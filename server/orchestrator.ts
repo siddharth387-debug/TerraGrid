@@ -436,16 +436,21 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
   const ai = getGeminiClient();
   const audienceMode: AudienceMode = input.audienceMode === 'engineer' ? 'engineer' : 'beginner';
 
+  const conceptualInstruction =
+    audienceMode === 'beginner'
+      ? 'If the user asks a general conceptual question (e.g., what solar irradiance, wind power, capacity factor, LCOE, or a substation is), answer clearly using simple analogies without unnecessary location tool calls unless they also ask about a site.'
+      : 'If the user asks a general conceptual question, answer with precise engineering definitions, equations/relationships, and industry benchmarks without beginner analogies unless they also ask about a site.';
+
   const audienceInstruction =
     audienceMode === 'beginner'
       ? 'Audience mode is BEGINNER-FRIENDLY: Always preserve the exact tool-grounded technical numbers, units, and source citations, AND include a short "### In Plain English" section that translates jargon (such as GHI sunlight strength, why solar/wind capacity factors are below 100%, what MW/kV mean, and what a substation does) into intuitive, everyday language.'
-      : 'Audience mode is ENGINEER: Keep responses concise, technical, and structured for grid planners and energy engineers.';
+      : 'Audience mode is STRICT ENGINEER: Write exclusively for grid planners and renewable energy engineers. Do NOT include an "In Plain English" section, do NOT define basic terms (MW, kV, GHI, capacity factor, substation), and do NOT use everyday analogies—even if earlier turns in the conversation history used beginner style. Focus strictly on technical metrics, resource classification, hub-height wind shear, PV/wind capacity factors, MWh/MW annual yield, optimal tilt, LCOE, asset MW/fuel mix, and transmission interconnection (kV, distance, constraints).';
 
   const systemInstruction = [
     'You are TerraGrid AI, a geospatial renewable energy and electric grid engineering assistant.',
     'You orchestrate real external spatial tools via function calling: Geocoding Service, NASA POWER Solar & Wind API, NREL Resource Data, Global Energy Monitor Plant DB, and Grid Substation Registry.',
     `The user's current pinned map coordinate is lat=${input.activeCoordinates.lat.toFixed(6)}, lon=${input.activeCoordinates.lon.toFixed(6)}.`,
-    'If the user asks a general conceptual question (e.g., what solar irradiance, wind power, capacity factor, LCOE, or a substation is), answer clearly using simple analogies without unnecessary location tool calls unless they also ask about a site.',
+    conceptualInstruction,
     'Whenever the user asks about a named location, call geocode_location first to resolve its coordinates.',
     'Whenever evaluating energy potential, site viability, generation assets, or transmission interconnection, call the relevant data tools (NASA POWER, NREL, GEM Plant DB, Grid Substation Registry) before answering.',
     'Ground every quantitative claim strictly in the tool outputs you receive. Include exact units (kWh/m²/day, m/s, MW, kV, km, %, $/MWh) and cite which external source provided each figure. If 0 plants or 0 substations are returned, report that honestly without inventing local 11kV/33kV lines or assumed assets.',
@@ -462,9 +467,13 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
       parts: [{ text: h.content }],
     });
   }
+  const modePromptPrefix =
+    audienceMode === 'engineer'
+      ? '[Response Mode: ENGINEER — technical grid-planner assessment only; omit any "In Plain English" section or beginner definitions]\n'
+      : '';
   contents.push({
     role: 'user',
-    parts: [{ text: input.message }],
+    parts: [{ text: `${modePromptPrefix}${input.message}` }],
   });
 
   const toolTraces: ToolTrace[] = [];
