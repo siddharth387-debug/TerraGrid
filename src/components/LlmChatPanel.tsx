@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { readJsonSafe } from '../lib/http';
 import type {
+  AudienceMode,
   ChatMessage,
   ChatThread,
   Coordinates,
@@ -22,6 +23,8 @@ interface LlmChatPanelProps {
   hubs: GeocodeResult[];
   threads: ChatThread[];
   activeThreadId: string;
+  audienceMode: AudienceMode;
+  onChangeAudienceMode: (mode: AudienceMode) => void;
   onSelectThread: (id: string) => void;
   onCreateThread: () => void;
   onSendMessage: (text: string) => Promise<void>;
@@ -82,8 +85,9 @@ function renderInlineBold(line: string): React.ReactNode {
 }
 
 const SUGGESTED_PROMPTS = [
+  'I am new to renewable energy — explain in simple terms whether this site is better for solar or wind, and what the numbers mean.',
   'Evaluate solar and wind viability at the pinned coordinate and list the nearest substations.',
-  'Search Global Energy Monitor plants within 150 km and summarize fuel mix.',
+  'What do GHI, capacity factor, and substations mean in solar & wind planning?',
   'Geocode Atacama Desert, Chile and compare its solar capacity factor against this site.',
 ];
 
@@ -92,6 +96,8 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
   hubs,
   threads,
   activeThreadId,
+  audienceMode,
+  onChangeAudienceMode,
   onSelectThread,
   onCreateThread,
   onSendMessage,
@@ -262,6 +268,46 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
         </button>
       </div>
 
+      {/* Audience Explanation Mode Switcher */}
+      <div className="px-3.5 py-1.5 bg-[#F6F6F1] border-b border-[#D4DACB] flex items-center justify-between gap-2 shrink-0">
+        <span className="text-[11px] text-[#525E44]">
+          Response Style:{' '}
+          <strong className="text-[#1C2314]">
+            {audienceMode === 'beginner' ? 'Simple + Technical' : 'Engineer'}
+          </strong>
+        </span>
+        <div
+          role="group"
+          aria-label="Response explanation mode"
+          className="inline-flex items-center bg-[#FFFFFF] border border-[#D4DACB] rounded-md p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={audienceMode === 'beginner'}
+            onClick={() => onChangeAudienceMode('beginner')}
+            className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+              audienceMode === 'beginner'
+                ? 'bg-[#273317] text-white'
+                : 'text-[#525E44] hover:text-[#1C2314]'
+            }`}
+          >
+            Beginner
+          </button>
+          <button
+            type="button"
+            aria-pressed={audienceMode === 'engineer'}
+            onClick={() => onChangeAudienceMode('engineer')}
+            className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+              audienceMode === 'engineer'
+                ? 'bg-[#273317] text-white'
+                : 'text-[#525E44] hover:text-[#1C2314]'
+            }`}
+          >
+            Engineer
+          </button>
+        </div>
+      </div>
+
       {/* Collapsible Chat History Drawer */}
       {showHistory && (
         <div className="bg-[#FFFFFF] border-b border-[#D4DACB] max-h-44 overflow-y-auto divide-y divide-[#EFEFE8] shrink-0">
@@ -299,7 +345,8 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
                 TerraGrid Geospatial Orchestrator
               </h3>
               <p className="text-xs leading-relaxed text-[#525E44]">
-                Ask questions about solar irradiance, wind speeds, capacity factors, Global Energy Monitor power plants, or grid substation proximity. Gemini executes live function calls across external energy registries.
+                Ask about solar or wind basics, site viability, capacity factors, power plants, or substation proximity. In{' '}
+                <strong className="text-[#1C2314]">Beginner</strong> mode, TerraGrid pairs live tool-grounded data with plain-English explanations.
               </p>
             </div>
             <div className="space-y-1.5">

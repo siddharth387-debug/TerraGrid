@@ -9,6 +9,7 @@ import {
   searchGemPowerPlants,
 } from './connectors.ts';
 import type {
+  AudienceMode,
   Coordinates,
   EnrichedSpatialPayload,
   NasaPowerData,
@@ -127,6 +128,7 @@ export interface ChatTurnInput {
   message: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   activeCoordinates: Coordinates;
+  audienceMode?: AudienceMode;
 }
 
 export interface ChatTurnResult {
@@ -262,6 +264,72 @@ function extractCandidatePlaceName(message: string): string | null {
   return null;
 }
 
+export function formatDeterministicSiteReport(
+  payload: EnrichedSpatialPayload,
+  audienceMode: AudienceMode = 'beginner'
+): string {
+  const nearestSub = payload.substations[0];
+  const topPlants = payload.powerPlants
+    .slice(0, 4)
+    .map(
+      (p) =>
+        `- **${p.name}** (${p.fuelType}) — ${p.capacityMw !== null ? `${p.capacityMw} MW` : 'Unrated'}, ${p.distanceKm} km`
+    )
+    .join('\n');
+
+  const replyLines = [
+    `### ${payload.locationLabel || `${payload.coordinates.lat.toFixed(4)}, ${payload.coordinates.lon.toFixed(4)}`}`,
+    '*Note: AI narrative synthesis is temporarily unavailable; displaying direct verified telemetry from TerraGrid\'s spatial connectors.*',
+  ];
+
+  if (audienceMode === 'beginner' && payload.nrelResource && payload.nasaPower) {
+    const resourceTakeaway =
+      payload.nrelResource.primaryResource === 'Solar-Dominant'
+        ? 'This area receives strong daily sunshine and is best suited for solar panels.'
+        : payload.nrelResource.primaryResource === 'Wind-Dominant'
+        ? 'This area has steady hub-height winds and is best suited for wind turbines.'
+        : payload.nrelResource.primaryResource === 'Hybrid Solar + Wind'
+        ? 'This area has strong sunshine and good wind, making a combined solar + wind project promising.'
+        : 'This area has modest solar and wind resources compared to top utility hubs.';
+
+    const gridTakeaway = nearestSub
+      ? `The nearest electrical grid connection point (substation) is **${nearestSub.distanceKm} km** away (${
+          nearestSub.voltageKv !== null ? `${nearestSub.voltageKv} kV` : 'voltage unrated'
+        }), which is where generated electricity feeds into regional power lines.`
+      : 'No mapped high-voltage substations were found within 120 km, so grid connection may require extra transmission planning.';
+
+    replyLines.push(
+      '',
+      '### In Plain English (For Beginners)',
+      `- **Best Energy Fit:** ${resourceTakeaway}`,
+      `- **What the Numbers Mean:** Sunlight averages **${payload.nasaPower.annualGhiKwhM2Day} kWh/m²/day** (solar panels here would run at about **${payload.nrelResource.pvCapacityFactorPct}%** of max rated capacity over a year, since panels only generate during daylight). Wind averages **${payload.nasaPower.annualWindSpeed50m} m/s** (~**${payload.nrelResource.windCapacityFactorPct}%** annual capacity factor).`,
+      `- **Grid Connection:** ${gridTakeaway}`
+    );
+  }
+
+  replyLines.push(
+    '',
+    '### Solar & Wind Resource Summary',
+    payload.nasaPower
+      ? `- **NASA POWER (${payload.nasaPower.dataQuality.toUpperCase()}):** Annual GHI **${payload.nasaPower.annualGhiKwhM2Day} kWh/m²/day**, 50m wind **${payload.nasaPower.annualWindSpeed50m} m/s**, ambient temp **${payload.nasaPower.annualTempC}°C**`
+      : '- **NASA POWER:** Unavailable',
+    payload.nrelResource
+      ? `- **NREL Resource Model (${payload.nrelResource.dataQuality.toUpperCase()}):** **${payload.nrelResource.primaryResource}** — Solar PV CF **${payload.nrelResource.pvCapacityFactorPct}%** (${payload.nrelResource.estimatedPvYieldMwhPerMw} MWh/MW, est. $${payload.nrelResource.estimatedSolarLcoeUsdMwh}/MWh), Wind CF **${payload.nrelResource.windCapacityFactorPct}%** (${payload.nrelResource.estimatedWindYieldMwhPerMw} MWh/MW, est. $${payload.nrelResource.estimatedWindLcoeUsdMwh}/MWh)`
+      : '- **NREL Resource Model:** Unavailable',
+    '',
+    '### Grid & Generation Proximity (120 km radius)',
+    nearestSub
+      ? `- **Nearest Substation:** **${nearestSub.name}** — ${
+          nearestSub.voltageKv !== null ? `${nearestSub.voltageKv} kV` : 'Unrated'
+        }, **${nearestSub.distanceKm} km** (${nearestSub.operator})`
+      : '- **Nearest Substation:** None found within 120 km',
+    `- **Nearby Power Plants:** **${payload.powerPlants.length}** identified`,
+    topPlants || '- No cataloged or OSM plants found within 120 km.'
+  );
+
+  return replyLines.join('\n');
+}
+
 async function runDeterministicFallback(
   input: ChatTurnInput,
   reason: string
@@ -341,39 +409,8 @@ async function runDeterministicFallback(
     args: { lat: targetCoords.lat, lon: targetCoords.lon, radiusKm: payload.radiusKm },
   });
 
-  const nearestSub = payload.substations[0];
-  const topPlants = payload.powerPlants
-    .slice(0, 4)
-    .map(
-      (p) =>
-        `- **${p.name}** (${p.fuelType}) — ${p.capacityMw !== null ? `${p.capacityMw} MW` : 'Unrated'}, ${p.distanceKm} km`
-    )
-    .join('\n');
-
-  const replyLines = [
-    `### ${payload.locationLabel || `${targetCoords.lat.toFixed(4)}, ${targetCoords.lon.toFixed(4)}`}`,
-    '*Note: AI narrative synthesis is temporarily unavailable; displaying direct verified telemetry from TerraGrid\'s spatial connectors.*',
-    '',
-    '### Solar & Wind Resource Summary',
-    payload.nasaPower
-      ? `- **NASA POWER (${payload.nasaPower.dataQuality.toUpperCase()}):** Annual GHI **${payload.nasaPower.annualGhiKwhM2Day} kWh/m²/day**, 50m wind **${payload.nasaPower.annualWindSpeed50m} m/s**, ambient temp **${payload.nasaPower.annualTempC}°C**`
-      : '- **NASA POWER:** Unavailable',
-    payload.nrelResource
-      ? `- **NREL Resource Model (${payload.nrelResource.dataQuality.toUpperCase()}):** **${payload.nrelResource.primaryResource}** — Solar PV CF **${payload.nrelResource.pvCapacityFactorPct}%** (${payload.nrelResource.estimatedPvYieldMwhPerMw} MWh/MW, est. $${payload.nrelResource.estimatedSolarLcoeUsdMwh}/MWh), Wind CF **${payload.nrelResource.windCapacityFactorPct}%** (${payload.nrelResource.estimatedWindYieldMwhPerMw} MWh/MW, est. $${payload.nrelResource.estimatedWindLcoeUsdMwh}/MWh)`
-      : '- **NREL Resource Model:** Unavailable',
-    '',
-    '### Grid & Generation Proximity (120 km radius)',
-    nearestSub
-      ? `- **Nearest Substation:** **${nearestSub.name}** — ${
-          nearestSub.voltageKv !== null ? `${nearestSub.voltageKv} kV` : 'Unrated'
-        }, **${nearestSub.distanceKm} km** (${nearestSub.operator})`
-      : '- **Nearest Substation:** None found within 120 km',
-    `- **Nearby Power Plants:** **${payload.powerPlants.length}** identified`,
-    topPlants || '- No cataloged or OSM plants found within 120 km.',
-  ];
-
   return {
-    reply: replyLines.join('\n'),
+    reply: formatDeterministicSiteReport(payload, input.audienceMode ?? 'beginner'),
     toolTraces: traces,
     spatialPayload: payload,
   };
@@ -381,16 +418,24 @@ async function runDeterministicFallback(
 
 export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<ChatTurnResult> {
   const ai = getGeminiClient();
+  const audienceMode: AudienceMode = input.audienceMode === 'engineer' ? 'engineer' : 'beginner';
+
+  const audienceInstruction =
+    audienceMode === 'beginner'
+      ? 'Audience mode is BEGINNER-FRIENDLY: Always preserve the exact tool-grounded technical numbers, units, and source citations, AND include a short "### In Plain English" section that translates jargon (such as GHI sunlight strength, why solar/wind capacity factors are below 100%, what MW/kV mean, and what a substation does) into intuitive, everyday language.'
+      : 'Audience mode is ENGINEER: Keep responses concise, technical, and structured for grid planners and energy engineers.';
 
   const systemInstruction = [
     'You are TerraGrid AI, a geospatial renewable energy and electric grid engineering assistant.',
     'You orchestrate real external spatial tools via function calling: Geocoding Service, NASA POWER Solar & Wind API, NREL Resource Data, Global Energy Monitor Plant DB, and Grid Substation Registry.',
     `The user's current pinned map coordinate is lat=${input.activeCoordinates.lat.toFixed(6)}, lon=${input.activeCoordinates.lon.toFixed(6)}.`,
+    'If the user asks a general conceptual question (e.g., what solar irradiance, wind power, capacity factor, LCOE, or a substation is), answer clearly using simple analogies without unnecessary location tool calls unless they also ask about a site.',
     'Whenever the user asks about a named location, call geocode_location first to resolve its coordinates.',
     'Whenever evaluating energy potential, site viability, generation assets, or transmission interconnection, call the relevant data tools (NASA POWER, NREL, GEM Plant DB, Grid Substation Registry) before answering.',
     'Ground every quantitative claim strictly in the tool outputs you receive. Include exact units (kWh/m2/day, m/s, MW, kV, km, %, $/MWh) and cite which external source provided each figure.',
     'Clearly distinguish live API telemetry (dataQuality="live") from modeled estimates (dataQuality="modeled") and report null/unrated capacityMw or voltageKv as "Unrated/Not specified" rather than guessing.',
-    'Format responses clearly with short headings or concise bullet points so grid planners can act quickly.',
+    audienceInstruction,
+    'Format responses clearly with short headings or concise bullet points.',
   ].join(' ');
 
   const contents: Content[] = [];

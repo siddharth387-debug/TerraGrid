@@ -10,6 +10,7 @@ import {
   searchGemPowerPlants,
 } from './connectors.ts';
 import { PRESET_ENERGY_HUBS } from './data/energyCatalog.ts';
+import type { AudienceMode } from '../src/types/terragrid.ts';
 import { runTerraGridOrchestrator } from './orchestrator.ts';
 import { spatialCache } from './spatialCache.ts';
 
@@ -138,6 +139,7 @@ export function createApiApp(): express.Express {
       message?: unknown;
       history?: Array<{ role: 'user' | 'assistant'; content: string }>;
       activeCoordinates?: { lat?: unknown; lon?: unknown };
+      audienceMode?: unknown;
     };
 
     const message = typeof body?.message === 'string' ? body.message.trim().slice(0, 2000) : '';
@@ -146,6 +148,8 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const audienceMode: AudienceMode =
+      body?.audienceMode === 'engineer' ? 'engineer' : 'beginner';
     const lat = parseCoord(body?.activeCoordinates?.lat, -90, 90) ?? 35.011;
     const lon = parseCoord(body?.activeCoordinates?.lon, -180, 180) ?? -117.328;
     const safeHistory = Array.isArray(body?.history)
@@ -164,6 +168,7 @@ export function createApiApp(): express.Express {
         message,
         history: safeHistory,
         activeCoordinates: { lat, lon },
+        audienceMode,
       });
       res.json(result);
     } catch (err) {

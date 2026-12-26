@@ -3,7 +3,9 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApiApp } from '../server/app.ts';
 import { geocodeQuery, haversineKm } from '../server/connectors.ts';
+import { formatDeterministicSiteReport } from '../server/orchestrator.ts';
 import { spatialCache } from '../server/spatialCache.ts';
+import type { EnrichedSpatialPayload } from '../src/types/terragrid.ts';
 
 async function withServer(run: (baseUrl: string) => Promise<void>): Promise<void> {
   const app = createApiApp();
@@ -125,4 +127,87 @@ test('DELETE /api/cache enforces ADMIN_API_KEY when configured and rate limits /
     if (prevLimit === undefined) delete process.env.CHAT_RATE_LIMIT_PER_MIN;
     else process.env.CHAT_RATE_LIMIT_PER_MIN = prevLimit;
   }
+});
+
+test('formatDeterministicSiteReport includes plain-English explanation in beginner mode and preserves technical telemetry in both modes', () => {
+  const samplePayload: EnrichedSpatialPayload = {
+    coordinates: { lat: 35.011, lon: -117.328 },
+    locationLabel: 'Mojave Desert, California',
+    radiusKm: 120,
+    nasaPower: {
+      lat: 35.011,
+      lon: -117.328,
+      annualGhiKwhM2Day: 5.81,
+      annualClearSkyKwhM2Day: 6.9,
+      annualWindSpeed50m: 5.8,
+      annualWindSpeed10m: 4.5,
+      annualTempC: 17.8,
+      monthly: [],
+      source: 'NASA POWER Solar & Wind API',
+      dataQuality: 'live',
+      cached: false,
+      fetchedAt: new Date().toISOString(),
+    },
+    nrelResource: {
+      lat: 35.011,
+      lon: -117.328,
+      solarResourceClass: 'Class 1 · Exceptional Solar',
+      windResourceClass: 'Class 2–3 · Moderate Wind',
+      pvCapacityFactorPct: 27.1,
+      windCapacityFactorPct: 12.7,
+      estimatedPvYieldMwhPerMw: 2374,
+      estimatedWindYieldMwhPerMw: 1113,
+      optimalTiltDeg: 29,
+      estimatedSolarLcoeUsdMwh: 36.3,
+      estimatedWindLcoeUsdMwh: 105.4,
+      hybridSuitabilityIndex: 51,
+      solarRating: 'High',
+      windRating: 'Moderate',
+      primaryResource: 'Solar-Dominant',
+      verdictSummary: 'Solar-Dominant',
+      source: 'NREL Resource Yield Model',
+      dataQuality: 'modeled',
+      cached: false,
+    },
+    powerPlants: [
+      {
+        id: 'GEM-US-102',
+        name: 'Mojave Solar Project',
+        fuelType: 'Solar',
+        capacityMw: 280,
+        status: 'Operating',
+        country: 'United States',
+        lat: 35.012,
+        lon: -117.328,
+        distanceKm: 0.1,
+        source: 'Global Energy Monitor Plant DB',
+      },
+    ],
+    substations: [
+      {
+        id: 'SUB-CA-01',
+        name: 'Kramer Junction 230kV',
+        voltageKv: 230,
+        operator: 'SCE',
+        substationType: 'Transmission',
+        lat: 34.994,
+        lon: -117.541,
+        distanceKm: 19.5,
+        source: 'Grid Substation Registry',
+      },
+    ],
+    cacheSummary: { hits: 0, misses: 5 },
+  };
+
+  const beginnerText = formatDeterministicSiteReport(samplePayload, 'beginner');
+  assert.match(beginnerText, /In Plain English \(For Beginners\)/);
+  assert.match(beginnerText, /5\.81 kWh\/m²\/day/);
+  assert.match(beginnerText, /27\.1%/);
+  assert.match(beginnerText, /Kramer Junction 230kV/);
+
+  const engineerText = formatDeterministicSiteReport(samplePayload, 'engineer');
+  assert.doesNotMatch(engineerText, /In Plain English \(For Beginners\)/);
+  assert.match(engineerText, /Solar & Wind Resource Summary/);
+  assert.match(engineerText, /5\.81 kWh\/m²\/day/);
+  assert.match(engineerText, /Kramer Junction 230kV/);
 });

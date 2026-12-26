@@ -1,3 +1,5 @@
+export type AudienceMode = 'beginner' | 'engineer';
+
 export interface Coordinates {
   lat: number;
   lon: number;

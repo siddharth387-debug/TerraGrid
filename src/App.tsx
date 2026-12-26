@@ -9,6 +9,7 @@ import { SpatialCacheView } from './components/SpatialCacheView';
 import { type ActiveTab, TopBar } from './components/TopBar';
 import { readJsonSafe } from './lib/http';
 import type {
+  AudienceMode,
   ChatMessage,
   ChatThread,
   Coordinates,
@@ -23,6 +24,7 @@ const DEFAULT_COORDS: Coordinates = {
 };
 
 const STORAGE_KEY = 'terragrid_chat_threads_v2';
+const AUDIENCE_STORAGE_KEY = 'terragrid_audience_mode_v1';
 
 function createInitialThread(coords: Coordinates): ChatThread {
   return {
@@ -59,7 +61,24 @@ export default function App() {
   });
 
   const [activeThreadId, setActiveThreadId] = useState<string>(() => threads[0]?.id || '');
+  const [audienceMode, setAudienceMode] = useState<AudienceMode>(() => {
+    try {
+      const saved = localStorage.getItem(AUDIENCE_STORAGE_KEY);
+      if (saved === 'engineer' || saved === 'beginner') return saved;
+    } catch {
+      // Ignore storage read errors
+    }
+    return 'beginner';
+  });
   const [isSendingChat, setIsSendingChat] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUDIENCE_STORAGE_KEY, audienceMode);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [audienceMode]);
 
   useEffect(() => {
     try {
@@ -179,6 +198,7 @@ export default function App() {
           message: text,
           history: historyForApi,
           activeCoordinates: coordinates,
+          audienceMode,
         }),
       });
       const data = await readJsonSafe<{
@@ -303,6 +323,8 @@ export default function App() {
               hubs={hubs}
               threads={threads}
               activeThreadId={activeThreadId}
+              audienceMode={audienceMode}
+              onChangeAudienceMode={setAudienceMode}
               onSelectThread={setActiveThreadId}
               onCreateThread={handleCreateThread}
               onSendMessage={handleSendMessage}
