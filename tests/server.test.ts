@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApiApp } from '../server/app.ts';
 import { geocodeQuery, haversineKm } from '../server/connectors.ts';
-import { formatDeterministicSiteReport } from '../server/orchestrator.ts';
+import { formatDeterministicSiteReport, sanitizeLlmFormatting } from '../server/orchestrator.ts';
 import { spatialCache } from '../server/spatialCache.ts';
 import type { EnrichedSpatialPayload } from '../src/types/terragrid.ts';
 
@@ -210,4 +210,14 @@ test('formatDeterministicSiteReport includes plain-English explanation in beginn
   assert.match(engineerText, /Solar & Wind Resource Summary/);
   assert.match(engineerText, /5\.81 kWh\/m²\/day/);
   assert.match(engineerText, /Kramer Junction 230kV/);
+});
+
+test('sanitizeLlmFormatting converts LaTeX unit blocks into plain Unicode text', () => {
+  const raw =
+    'GHI: $5.41\\text{ kWh/m}^2\\text{/day}$, Temp: $27.85^\\circ\\text{C}$, LCOE: $\\$39.9\\text{/MWh}$, CF: $24.7\\%$';
+  const cleaned = sanitizeLlmFormatting(raw);
+  assert.equal(
+    cleaned,
+    'GHI: 5.41 kWh/m²/day, Temp: 27.85°C, LCOE: $39.9/MWh, CF: 24.7%'
+  );
 });

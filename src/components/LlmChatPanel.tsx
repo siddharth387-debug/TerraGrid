@@ -33,8 +33,22 @@ interface LlmChatPanelProps {
   isSending: boolean;
 }
 
+function normalizeDisplayLine(line: string): string {
+  return line.replace(/\$((?:\\\$|[^$\n])+?)\$/g, (_match, inner: string) => {
+    return inner
+      .replace(/\\text\{([^}]*)\}/g, '$1')
+      .replace(/\^\{\\circ\}|\^\\circ|\\circ/g, '°')
+      .replace(/\^2/g, '²')
+      .replace(/\^3/g, '³')
+      .replace(/\\\$/g, '$')
+      .replace(/\\([%])/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+  });
+}
+
 function renderFormattedText(text: string): React.ReactNode {
-  const lines = text.split('\n');
+  const lines = normalizeDisplayLine(text).split('\n');
   return (
     <div className="space-y-1.5 text-[13.5px] leading-relaxed text-[#1C2314]">
       {lines.map((line, idx) => {
@@ -43,11 +57,15 @@ function renderFormattedText(text: string): React.ReactNode {
           return <div key={idx} className="h-1" />;
         }
 
+        if (/^[-*_]{3,}$/.test(trimmed)) {
+          return <hr key={idx} className="border-t border-[#EFEFE8] my-1.5" />;
+        }
+
         if (trimmed.startsWith('### ') || trimmed.startsWith('## ')) {
           const clean = trimmed.replace(/^#{2,3}\s+/, '');
           return (
             <h4 key={idx} className="font-semibold text-[#1C2314] text-sm pt-1">
-              {clean}
+              {renderInlineFormatted(clean)}
             </h4>
           );
         }
@@ -59,25 +77,32 @@ function renderFormattedText(text: string): React.ReactNode {
               <span aria-hidden="true" className="text-[#4C6429] mt-1.5 text-[8px]">
                 ●
               </span>
-              <span>{renderInlineBold(itemText)}</span>
+              <span>{renderInlineFormatted(itemText)}</span>
             </div>
           );
         }
 
-        return <p key={idx}>{renderInlineBold(trimmed)}</p>;
+        return <p key={idx}>{renderInlineFormatted(trimmed)}</p>;
       })}
     </div>
   );
 }
 
-function renderInlineBold(line: string): React.ReactNode {
-  const parts = line.split(/(\*\*[^*]+\*\*)/g);
+function renderInlineFormatted(line: string): React.ReactNode {
+  const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
   return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={idx} className="font-semibold text-[#1C2314]">
           {part.slice(2, -2)}
         </strong>
+      );
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return (
+        <em key={idx} className="italic text-[#525E44]">
+          {part.slice(1, -1)}
+        </em>
       );
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>;

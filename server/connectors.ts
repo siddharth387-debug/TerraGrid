@@ -510,7 +510,7 @@ export async function fetchNrelResourceData(lat: number, lon: number, nasaData?:
       ? 'Class 6–7 · Superb Wind'
       : v80 >= 7.0
       ? 'Class 4–5 · Excellent Wind'
-      : v80 >= 5.6
+      : v80 >= 5.5
       ? 'Class 2–3 · Moderate Wind'
       : 'Class 1 · Low Wind';
 
@@ -589,6 +589,58 @@ function parseMw(rawOutput: string | undefined): number | null {
   return Math.round(num);
 }
 
+interface OverpassElement {
+  id: number;
+  lat?: number;
+  lon?: number;
+  center?: { lat: number; lon: number };
+  tags?: Record<string, string>;
+}
+
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+
+// Serialize Overpass requests to respect Overpass's strict 2-concurrent-slots-per-IP limit on shared cloud hosts
+let overpassQueue: Promise<unknown> = Promise.resolve();
+
+async function executeOverpassQuery(
+  overpassQuery: string
+): Promise<{ elements: OverpassElement[]; ok: boolean }> {
+  const run = async (): Promise<{ elements: OverpassElement[]; ok: boolean }> => {
+    for (const endpoint of OVERPASS_ENDPOINTS) {
+      try {
+        const res = await fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'User-Agent': 'TerraGrid-AI/1.0 (+https://github.com/siddharth387-debug/TerraGrid)',
+              Accept: 'application/json',
+            },
+            body: `data=${encodeURIComponent(overpassQuery)}`,
+          },
+          7000
+        );
+        if (!res.ok) continue;
+        const json = (await res.json()) as { elements?: OverpassElement[] };
+        if (Array.isArray(json.elements)) {
+          return { elements: json.elements, ok: true };
+        }
+      } catch {
+        // Try next Overpass endpoint
+      }
+    }
+    return { elements: [], ok: false };
+  };
+
+  const next = overpassQueue.then(run, run);
+  overpassQueue = next.catch(() => undefined);
+  return next;
+}
+
 export async function searchGemPowerPlants(
   lat: number,
   lon: number,
@@ -611,57 +663,30 @@ export async function searchGemPowerPlants(
   })).filter((p) => p.distanceKm <= clampedRadius);
 
   // 2. Query live OpenStreetMap Overpass API for real regional power=plant nodes/ways
-  const osmMatches: PowerPlant[] = [];
-  try {
-    const queryRadiusM = Math.min(75000, clampedRadius * 1000);
-    const overpassQuery = `[out:json][timeout:7];(node["power"="plant"](around:${queryRadiusM},${lat},${lon});way["power"="plant"](around:${queryRadiusM},${lat},${lon}););out center 18;`;
-    const res = await fetchWithTimeout(
-      'https://overpass-api.de/api/interpreter',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'User-Agent': 'TerraGrid-AI/1.0 (geospatial-energy-intelligence)',
-          Accept: 'application/json',
-        },
-        body: `data=${encodeURIComponent(overpassQuery)}`,
-      },
-      7500
-    );
+  const queryRadiusM = Math.min(75000, clampedRadius * 1000);
+  const overpassQuery = `[out:json][timeout:7];(node["power"="plant"](around:${queryRadiusM},${lat},${lon});way["power"="plant"](around:${queryRadiusM},${lat},${lon}););out center 18;`;
+  const overpass = await executeOverpassQuery(overpassQuery);
 
-    if (res.ok) {
-      const json = (await res.json()) as {
-        elements?: Array<{
-          id: number;
-          lat?: number;
-          lon?: number;
-          center?: { lat: number; lon: number };
-          tags?: Record<string, string>;
-        }>;
-      };
-      for (const el of json.elements || []) {
-        const pLat = el.lat ?? el.center?.lat;
-        const pLon = el.lon ?? el.center?.lon;
-        if (typeof pLat !== 'number' || typeof pLon !== 'number') continue;
-        const tags = el.tags || {};
-        const name = tags.name || tags['name:en'] || `Regional Generation Facility #${el.id}`;
-        osmMatches.push({
-          id: `OSM-PLANT-${el.id}`,
-          name,
-          fuelType: mapOsmFuelType(tags['plant:source'] || tags['generator:source']),
-          capacityMw: parseMw(tags['plant:output:electricity']),
-          status: tags.construction ? 'Construction' : 'Operating',
-          country: tags['addr:country'] || 'Regional Grid',
-          lat: Number(pLat.toFixed(5)),
-          lon: Number(pLon.toFixed(5)),
-          distanceKm: haversineKm(lat, lon, pLat, pLon),
-          owner: tags.operator || 'Grid Operator',
-          source: 'GEM / OSM Power Registry',
-        });
-      }
-    }
-  } catch {
-    // Graceful resilience if Overpass times out
+  const osmMatches: PowerPlant[] = [];
+  for (const el of overpass.elements) {
+    const pLat = el.lat ?? el.center?.lat;
+    const pLon = el.lon ?? el.center?.lon;
+    if (typeof pLat !== 'number' || typeof pLon !== 'number') continue;
+    const tags = el.tags || {};
+    const name = tags.name || tags['name:en'] || `Regional Generation Facility #${el.id}`;
+    osmMatches.push({
+      id: `OSM-PLANT-${el.id}`,
+      name,
+      fuelType: mapOsmFuelType(tags['plant:source'] || tags['generator:source']),
+      capacityMw: parseMw(tags['plant:output:electricity']),
+      status: tags.construction ? 'Construction' : 'Operating',
+      country: tags['addr:country'] || 'Regional Grid',
+      lat: Number(pLat.toFixed(5)),
+      lon: Number(pLon.toFixed(5)),
+      distanceKm: haversineKm(lat, lon, pLat, pLon),
+      owner: tags.operator || 'Grid Operator',
+      source: 'GEM / OSM Power Registry',
+    });
   }
 
   // Merge and deduplicate by approximate proximity/name
@@ -685,13 +710,18 @@ export async function searchGemPowerPlants(
   filtered.sort((a, b) => a.distanceKm - b.distanceKm);
   const topPlants = filtered.slice(0, 20);
 
-  spatialCache.set(
-    cacheKey,
-    'Global Energy Monitor Plant DB',
-    cell,
-    topPlants,
-    `${topPlants.length} plants within ${clampedRadius} km`
-  );
+  // Avoid locking in empty Overpass failures for 30 minutes
+  if (overpass.ok || topPlants.length > 0) {
+    const ttlMs = overpass.ok ? undefined : 60_000;
+    spatialCache.set(
+      cacheKey,
+      'Global Energy Monitor Plant DB',
+      cell,
+      topPlants,
+      `${topPlants.length} plants within ${clampedRadius} km`,
+      ttlMs
+    );
+  }
 
   return { plants: topPlants, cached: false };
 }
@@ -724,67 +754,40 @@ export async function queryGridSubstations(
     source: 'Grid Substation Registry',
   })).filter((s) => s.distanceKm <= clampedRadius);
 
+  const queryRadiusM = Math.min(50000, clampedRadius * 1000);
+  const overpassQuery = `[out:json][timeout:7];(node["power"="substation"](around:${queryRadiusM},${lat},${lon});way["power"="substation"](around:${queryRadiusM},${lat},${lon}););out center 18;`;
+  const overpass = await executeOverpassQuery(overpassQuery);
+
   const osmSubs: GridSubstation[] = [];
-  try {
-    const queryRadiusM = Math.min(40000, clampedRadius * 1000);
-    const overpassQuery = `[out:json][timeout:7];(node["power"="substation"](around:${queryRadiusM},${lat},${lon});way["power"="substation"](around:${queryRadiusM},${lat},${lon}););out center 18;`;
-    const res = await fetchWithTimeout(
-      'https://overpass-api.de/api/interpreter',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'User-Agent': 'TerraGrid-AI/1.0 (geospatial-energy-intelligence)',
-          Accept: 'application/json',
-        },
-        body: `data=${encodeURIComponent(overpassQuery)}`,
-      },
-      7500
-    );
+  for (const el of overpass.elements) {
+    const sLat = el.lat ?? el.center?.lat;
+    const sLon = el.lon ?? el.center?.lon;
+    if (typeof sLat !== 'number' || typeof sLon !== 'number') continue;
+    const tags = el.tags || {};
+    const voltageKv = parseVoltageKv(tags.voltage);
+    const rawType = (tags.substation || '').toLowerCase();
+    const substationType = rawType.includes('generation')
+      ? 'Generation Step-Up'
+      : (voltageKv !== null && voltageKv >= 110) || rawType.includes('transmission')
+      ? 'Transmission'
+      : 'Distribution';
 
-    if (res.ok) {
-      const json = (await res.json()) as {
-        elements?: Array<{
-          id: number;
-          lat?: number;
-          lon?: number;
-          center?: { lat: number; lon: number };
-          tags?: Record<string, string>;
-        }>;
-      };
-      for (const el of json.elements || []) {
-        const sLat = el.lat ?? el.center?.lat;
-        const sLon = el.lon ?? el.center?.lon;
-        if (typeof sLat !== 'number' || typeof sLon !== 'number') continue;
-        const tags = el.tags || {};
-        const voltageKv = parseVoltageKv(tags.voltage);
-        const rawType = (tags.substation || '').toLowerCase();
-        const substationType = rawType.includes('generation')
-          ? 'Generation Step-Up'
-          : (voltageKv !== null && voltageKv >= 110) || rawType.includes('transmission')
-          ? 'Transmission'
-          : 'Distribution';
-
-        osmSubs.push({
-          id: `OSM-SUB-${el.id}`,
-          name:
-            tags.name ||
-            tags.ref ||
-            (voltageKv !== null
-              ? `Substation ${voltageKv}kV #${String(el.id).slice(-4)}`
-              : `Substation (Unrated) #${String(el.id).slice(-4)}`),
-          voltageKv,
-          operator: tags.operator || 'Regional Transmission Utility',
-          substationType,
-          lat: Number(sLat.toFixed(5)),
-          lon: Number(sLon.toFixed(5)),
-          distanceKm: haversineKm(lat, lon, sLat, sLon),
-          source: 'OSM Utility Substation Registry',
-        });
-      }
-    }
-  } catch {
-    // Fallback to catalog matches
+    osmSubs.push({
+      id: `OSM-SUB-${el.id}`,
+      name:
+        tags.name ||
+        tags.ref ||
+        (voltageKv !== null
+          ? `Substation ${voltageKv}kV #${String(el.id).slice(-4)}`
+          : `Substation (Unrated) #${String(el.id).slice(-4)}`),
+      voltageKv,
+      operator: tags.operator || 'Regional Transmission Utility',
+      substationType,
+      lat: Number(sLat.toFixed(5)),
+      lon: Number(sLon.toFixed(5)),
+      distanceKm: haversineKm(lat, lon, sLat, sLon),
+      source: 'OSM Utility Substation Registry',
+    });
   }
 
   const combined = [...catalogMatches];
@@ -800,13 +803,17 @@ export async function queryGridSubstations(
     .sort((a, b) => a.distanceKm - b.distanceKm)
     .slice(0, 24);
 
-  spatialCache.set(
-    cacheKey,
-    'Grid Substation Registry',
-    cell,
-    filtered,
-    `${filtered.length} substations (min ${minVoltageKv} kV)`
-  );
+  if (overpass.ok || filtered.length > 0) {
+    const ttlMs = overpass.ok ? undefined : 60_000;
+    spatialCache.set(
+      cacheKey,
+      'Grid Substation Registry',
+      cell,
+      filtered,
+      `${filtered.length} substations (min ${minVoltageKv} kV)`,
+      ttlMs
+    );
+  }
 
   return { substations: filtered, cached: false };
 }

@@ -264,6 +264,22 @@ function extractCandidatePlaceName(message: string): string | null {
   return null;
 }
 
+export function sanitizeLlmFormatting(text: string): string {
+  return text
+    .replace(/\$((?:\\\$|[^$\n])+?)\$/g, (_match, inner: string) => {
+      return inner
+        .replace(/\\text\{([^}]*)\}/g, '$1')
+        .replace(/\^\{\\circ\}|\^\\circ|\\circ/g, '°')
+        .replace(/\^2/g, '²')
+        .replace(/\^3/g, '³')
+        .replace(/\\\$/g, '$')
+        .replace(/\\([%])/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+    })
+    .replace(/\r\n/g, '\n');
+}
+
 export function formatDeterministicSiteReport(
   payload: EnrichedSpatialPayload,
   audienceMode: AudienceMode = 'beginner'
@@ -432,10 +448,11 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
     'If the user asks a general conceptual question (e.g., what solar irradiance, wind power, capacity factor, LCOE, or a substation is), answer clearly using simple analogies without unnecessary location tool calls unless they also ask about a site.',
     'Whenever the user asks about a named location, call geocode_location first to resolve its coordinates.',
     'Whenever evaluating energy potential, site viability, generation assets, or transmission interconnection, call the relevant data tools (NASA POWER, NREL, GEM Plant DB, Grid Substation Registry) before answering.',
-    'Ground every quantitative claim strictly in the tool outputs you receive. Include exact units (kWh/m2/day, m/s, MW, kV, km, %, $/MWh) and cite which external source provided each figure.',
+    'Ground every quantitative claim strictly in the tool outputs you receive. Include exact units (kWh/m²/day, m/s, MW, kV, km, %, $/MWh) and cite which external source provided each figure. If 0 plants or 0 substations are returned, report that honestly without inventing local 11kV/33kV lines or assumed assets.',
     'Clearly distinguish live API telemetry (dataQuality="live") from modeled estimates (dataQuality="modeled") and report null/unrated capacityMw or voltageKv as "Unrated/Not specified" rather than guessing.',
+    'FORMATTING RULE: Never use LaTeX or KaTeX math syntax ($...$, $$...$$, \\text{}, ^\\circ, \\$). Always write plain Unicode units directly (for example: "5.41 kWh/m²/day", "27.85°C", "24.7%", "$39.9/MWh", "10°"). Do not use horizontal rules (---).',
     audienceInstruction,
-    'Format responses clearly with short headings or concise bullet points.',
+    'Format responses clearly with short headings (### Heading) or concise bullet points.',
   ].join(' ');
 
   const contents: Content[] = [];
@@ -476,7 +493,7 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
     const functionCalls = response.functionCalls;
 
     if (!functionCalls || functionCalls.length === 0) {
-      const replyText = (response.text || '').trim();
+      const replyText = sanitizeLlmFormatting((response.text || '').trim());
       if (!replyText) {
         throw new Error('Gemini returned an empty response.');
       }
