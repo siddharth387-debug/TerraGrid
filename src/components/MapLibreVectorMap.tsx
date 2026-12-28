@@ -29,6 +29,8 @@ interface MapLibreVectorMapProps {
   radiusKm: number;
   powerPlants: PowerPlant[];
   substations: GridSubstation[];
+  isLoading?: boolean;
+  onChangeRadiusKm?: (radiusKm: number) => void;
   onSelectCoordinates: (coords: Coordinates) => void;
   onHoverCoordinates: (coords: Coordinates | null) => void;
 }
@@ -151,6 +153,8 @@ export const MapLibreVectorMap: React.FC<MapLibreVectorMapProps> = ({
   radiusKm,
   powerPlants,
   substations,
+  isLoading = false,
+  onChangeRadiusKm,
   onSelectCoordinates,
   onHoverCoordinates,
 }) => {
@@ -531,6 +535,7 @@ export const MapLibreVectorMap: React.FC<MapLibreVectorMapProps> = ({
           </span>
           <button
             type="button"
+            aria-pressed={showPlants}
             onClick={() => setShowPlants((v) => !v)}
             className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showPlants ? 'bg-[#273317] text-white' : 'text-[#525E44] hover:bg-[#EFEFE8]'
@@ -540,6 +545,7 @@ export const MapLibreVectorMap: React.FC<MapLibreVectorMapProps> = ({
           </button>
           <button
             type="button"
+            aria-pressed={showSubstations}
             onClick={() => setShowSubstations((v) => !v)}
             className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showSubstations ? 'bg-[#273317] text-white' : 'text-[#525E44] hover:bg-[#EFEFE8]'
@@ -549,6 +555,7 @@ export const MapLibreVectorMap: React.FC<MapLibreVectorMapProps> = ({
           </button>
           <button
             type="button"
+            aria-pressed={showRadius}
             onClick={() => setShowRadius((v) => !v)}
             className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showRadius ? 'bg-[#273317] text-white' : 'text-[#525E44] hover:bg-[#EFEFE8]'
@@ -557,6 +564,33 @@ export const MapLibreVectorMap: React.FC<MapLibreVectorMapProps> = ({
             Radius
           </button>
         </div>
+
+        {onChangeRadiusKm && (
+          <div
+            role="group"
+            aria-label="Search radius kilometers"
+            className="flex items-center gap-1 bg-[#FFFFFF]/95 backdrop-blur-xs border border-[#D4DACB] rounded-lg p-1 shadow-sm"
+          >
+            <span className="px-2 text-[11px] font-medium text-[#525E44] whitespace-nowrap">
+              Radius
+            </span>
+            {[25, 50, 120, 250].map((km) => (
+              <button
+                key={km}
+                type="button"
+                aria-pressed={radiusKm === km}
+                onClick={() => onChangeRadiusKm(km)}
+                className={`px-2 py-0.5 text-[11px] font-mono tabular-nums font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  radiusKm === km
+                    ? 'bg-[#273317] text-white'
+                    : 'text-[#525E44] hover:bg-[#EFEFE8] hover:text-[#1C2314]'
+                }`}
+              >
+                {km}km
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="flex flex-col bg-[#FFFFFF]/95 backdrop-blur-xs border border-[#D4DACB] rounded-lg overflow-hidden shadow-sm">
           <button
@@ -613,6 +647,10 @@ export const MapLibreVectorMap: React.FC<MapLibreVectorMapProps> = ({
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <span className="w-2.5 h-2.5 rounded-full bg-white border-2 border-[#273317]" />
           Substation
+        </span>
+        <span aria-hidden="true" className="hidden sm:inline text-[#D4DACB]">|</span>
+        <span className="hidden sm:inline text-[#525E44]">
+          {isLoading ? 'Syncing telemetry...' : 'Click anywhere to pin site'}
         </span>
       </div>
     </div>

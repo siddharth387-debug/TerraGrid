@@ -74,3 +74,18 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+@media print {
+  header,
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body,
+  #root,
+  main {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+}

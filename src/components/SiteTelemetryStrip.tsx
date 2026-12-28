@@ -59,7 +59,11 @@ export const SiteTelemetryStrip: React.FC<SiteTelemetryStripProps> = ({
         </div>
       )}
 
-      <div className="px-5 py-3 grid grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
+      <div
+        className={`px-5 py-3 grid grid-cols-2 lg:grid-cols-4 gap-4 items-stretch transition-opacity ${
+          loading ? 'opacity-70' : 'opacity-100'
+        }`}
+      >
         {/* Card 1: NASA POWER Solar & Wind */}
         <div className="pr-3 border-r border-[#EFEFE8]">
           <div className="text-[11px] font-medium text-[#525E44] flex items-center justify-between gap-1">
@@ -110,7 +114,11 @@ export const SiteTelemetryStrip: React.FC<SiteTelemetryStripProps> = ({
                     : 'bg-[#FBF3E6] text-[#B87314]'
                 }`}
               >
-                {payload.nrelResource.dataQuality === 'live' ? 'Live NSRDB' : 'Modeled'}
+                {payload.nrelResource.dataQuality === 'live'
+                  ? payload.nrelResource.source.includes('PVWatts')
+                    ? 'Live PVWatts'
+                    : 'Live NSRDB'
+                  : 'Modeled'}
               </span>
             )}
           </div>

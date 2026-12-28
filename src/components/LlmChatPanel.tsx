@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   History,
   MapPin,
   Plus,
+  RotateCcw,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { readJsonSafe } from '../lib/http';
 import type {
@@ -27,6 +31,7 @@ interface LlmChatPanelProps {
   onChangeAudienceMode: (mode: AudienceMode) => void;
   onSelectThread: (id: string) => void;
   onCreateThread: () => void;
+  onDeleteThread: (id: string) => void;
   onSendMessage: (text: string) => Promise<void>;
   onGeocodeSelect: (result: GeocodeResult) => void;
   onFocusPayload: (payload: EnrichedSpatialPayload) => void;
@@ -82,6 +87,18 @@ function renderFormattedText(text: string): React.ReactNode {
           );
         }
 
+        const numMatch = trimmed.match(/^(\d+\.)\s+(.+)$/);
+        if (numMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-0.5 pt-0.5">
+              <span className="font-mono font-semibold text-[#3E5123] text-xs mt-0.5 shrink-0">
+                {numMatch[1]}
+              </span>
+              <span className="font-medium text-[#1C2314]">{renderInlineFormatted(numMatch[2])}</span>
+            </div>
+          );
+        }
+
         return <p key={idx}>{renderInlineFormatted(trimmed)}</p>;
       })}
     </div>
@@ -125,6 +142,7 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
   onChangeAudienceMode,
   onSelectThread,
   onCreateThread,
+  onDeleteThread,
   onSendMessage,
   onGeocodeSelect,
   onFocusPayload,
@@ -138,6 +156,7 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
   const [promptInput, setPromptInput] = useState('');
   const [showHistory, setShowHistory] = useState(false);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0];
@@ -184,10 +203,20 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
     setExpandedTraces((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
   };
 
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId((curr) => (curr === msgId ? null : curr)), 1600);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
   return (
     <aside
       aria-label="Geocoding Search and LLM Chat Interface"
-      className="w-full md:w-[350px] lg:w-[410px] xl:w-[440px] h-[46%] md:h-full shrink-0 bg-[#F6F6F1] border-b md:border-b-0 md:border-r border-[#D4DACB] flex flex-col overflow-hidden"
+      className="w-full md:w-[350px] lg:w-[410px] xl:w-[440px] h-[48vh] min-h-[280px] md:h-full shrink-0 bg-[#F6F6F1] border-b md:border-b-0 md:border-r border-[#D4DACB] flex flex-col overflow-hidden"
     >
       {/* Geocoding Service Search + Hub Jump Strip */}
       <div className="p-3.5 bg-[#FFFFFF] border-b border-[#D4DACB] space-y-2.5 shrink-0">
@@ -335,28 +364,43 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
 
       {/* Collapsible Chat History Drawer */}
       {showHistory && (
-        <div className="bg-[#FFFFFF] border-b border-[#D4DACB] max-h-44 overflow-y-auto divide-y divide-[#EFEFE8] shrink-0">
+        <div className="bg-[#FFFFFF] border-b border-[#D4DACB] max-h-48 overflow-y-auto divide-y divide-[#EFEFE8] shrink-0">
           {threads.map((thread) => (
-            <button
+            <div
               key={thread.id}
-              type="button"
-              onClick={() => {
-                onSelectThread(thread.id);
-                setShowHistory(false);
-              }}
-              className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+              className={`flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors ${
                 thread.id === activeThreadId ? 'bg-[#EBF0E2]/70' : 'hover:bg-[#F6F6F1]'
               }`}
             >
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[#1C2314] truncate">{thread.title}</div>
-                <div className="text-[11px] text-[#525E44] font-mono tabular-nums">
-                  {thread.coordinates.lat.toFixed(3)}, {thread.coordinates.lon.toFixed(3)} ·{' '}
-                  {thread.messages.length} msgs
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectThread(thread.id);
+                  setShowHistory(false);
+                }}
+                className="flex-1 min-w-0 text-left flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[#1C2314] truncate">{thread.title}</div>
+                  <div className="text-[11px] text-[#525E44] font-mono tabular-nums">
+                    {thread.coordinates.lat.toFixed(3)}, {thread.coordinates.lon.toFixed(3)} ·{' '}
+                    {thread.messages.length} msgs
+                  </div>
                 </div>
-              </div>
-              <ChevronRight className="w-3.5 h-3.5 text-[#525E44] shrink-0" />
-            </button>
+                <ChevronRight className="w-3.5 h-3.5 text-[#525E44] shrink-0" />
+              </button>
+              {threads.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteThread(thread.id)}
+                  aria-label={`Delete thread ${thread.title}`}
+                  title="Delete chat"
+                  className="p-1 text-[#525E44] hover:text-[#B9382C] hover:bg-[#EFEFE8] rounded transition-colors shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -370,8 +414,8 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
                 TerraGrid Geospatial Orchestrator
               </h3>
               <p className="text-xs leading-relaxed text-[#525E44]">
-                Ask about solar or wind basics, site viability, capacity factors, power plants, or substation proximity. In{' '}
-                <strong className="text-[#1C2314]">Beginner</strong> mode, TerraGrid pairs live tool-grounded data with plain-English explanations.
+                Say hi, ask about the pinned district or what the map shows, or explore solar, wind, power plants, and substations. In{' '}
+                <strong className="text-[#1C2314]">Beginner</strong> mode, TerraGrid pairs live data with friendly, plain-English explanations.
               </p>
             </div>
             <div className="space-y-1.5">
@@ -391,7 +435,7 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
             </div>
           </div>
         ) : (
-          messages.map((msg) => {
+          messages.map((msg, msgIdx) => {
             if (msg.role === 'user') {
               return (
                 <div key={msg.id} className="flex justify-end">
@@ -403,16 +447,53 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
             }
 
             const tracesOpen = Boolean(expandedTraces[msg.id]);
+            const prevUserMsg = [...messages.slice(0, msgIdx)]
+              .reverse()
+              .find((m) => m.role === 'user');
 
             return (
               <div key={msg.id} className="space-y-2">
                 <div className="bg-[#FFFFFF] border border-[#D4DACB] rounded-xl p-3.5 space-y-2.5">
                   {msg.error ? (
-                    <div className="text-xs text-[#B9382C] leading-relaxed">
-                      {msg.error}
+                    <div className="space-y-2">
+                      <div className="text-xs text-[#B9382C] leading-relaxed">
+                        {msg.error}
+                      </div>
+                      {prevUserMsg && !isSending && (
+                        <button
+                          type="button"
+                          onClick={() => onSendMessage(prevUserMsg.content)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#1C2314] bg-[#EFEFE8] hover:bg-[#E3E7DA] border border-[#D4DACB] rounded-md transition-colors cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                          <span>Retry Query</span>
+                        </button>
+                      )}
                     </div>
                   ) : (
-                    renderFormattedText(msg.content)
+                    <>
+                      {renderFormattedText(msg.content)}
+                      <div className="flex justify-end pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMessage(msg.id, msg.content)}
+                          aria-label="Copy response"
+                          className="inline-flex items-center gap-1 text-[10px] font-medium text-[#525E44] hover:text-[#1C2314] px-1.5 py-0.5 rounded hover:bg-[#F6F6F1] transition-colors cursor-pointer"
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <>
+                              <Check className="w-3 h-3 text-[#3E5123]" aria-hidden="true" />
+                              <span className="text-[#3E5123]">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </>
                   )}
 
                   {/* Function Call / Orchestrator Trace Summary */}
@@ -481,8 +562,13 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
         )}
 
         {isSending && (
-          <div className="bg-[#FFFFFF] border border-[#D4DACB] rounded-xl p-3.5 text-xs text-[#525E44]">
-            Running Gemini function calls across NASA POWER, NREL, GEM Plant DB, and Substation Registry...
+          <div className="bg-[#FFFFFF] border border-[#D4DACB] rounded-xl p-3.5 text-xs text-[#525E44] flex items-center gap-2.5">
+            <span className="inline-flex gap-1 shrink-0" aria-hidden="true">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#3E5123] animate-pulse" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#3E5123] animate-pulse [animation-delay:150ms]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#3E5123] animate-pulse [animation-delay:300ms]" />
+            </span>
+            <span>Querying NASA POWER, NREL PVWatts, GEM Plant DB, and Substation Registry...</span>
           </div>
         )}
         <div ref={messagesEndRef} />
@@ -498,7 +584,7 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
             type="text"
             value={promptInput}
             onChange={(e) => setPromptInput(e.target.value)}
-            placeholder="Ask TerraGrid AI about this site or any location..."
+            placeholder="Say hi, ask about this district, or any location..."
             aria-label="Ask TerraGrid AI"
             className="flex-1 bg-transparent py-1.5 text-xs text-[#1C2314] placeholder:text-[#525E44]/70 focus:outline-none"
           />

@@ -307,3 +307,68 @@ test('runTerraGridOrchestrator falls back cleanly on 503 outage and extracts low
   assert.match(result.reply, /In Plain English \(For Beginners\)/);
   assert.doesNotMatch(result.reply, /503 Service Unavailable/);
 });
+
+test('runTerraGridOrchestrator replies warmly to "hi" without geocoding as a place and supports reverse_geocode_location', async () => {
+  const failingAi = {
+    models: {
+      generateContent: async () => {
+        throw new Error('503 Service Unavailable: high demand');
+      },
+    },
+  } as unknown as GeminiModelsClient;
+
+  const greetingResult = await runTerraGridOrchestrator(
+    {
+      message: 'hi',
+      history: [],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'beginner',
+    },
+    failingAi
+  );
+
+  assert.equal(greetingResult.toolTraces.length, 0);
+  assert.equal(greetingResult.spatialPayload, undefined);
+  assert.match(greetingResult.reply, /TerraGrid AI/);
+  assert.match(greetingResult.reply, /Amber dots/);
+
+  let step = 0;
+  const reverseAi = {
+    models: {
+      generateContent: async () => {
+        step += 1;
+        if (step === 1) {
+          return {
+            candidates: [{ content: { role: 'model', parts: [] } }],
+            functionCalls: [
+              {
+                id: 'rev-1',
+                name: 'reverse_geocode_location',
+                args: { lat: 12.2266, lon: 79.0746 },
+              },
+            ],
+          };
+        }
+        return {
+          text: 'You are currently pinned in Tiruvannamalai district, Tamil Nadu, India!',
+          functionCalls: [],
+        };
+      },
+    },
+  } as unknown as GeminiModelsClient;
+
+  const districtResult = await runTerraGridOrchestrator(
+    {
+      message: 'Which district is this on the map?',
+      history: [],
+      activeCoordinates: { lat: 12.2266, lon: 79.0746 },
+      audienceMode: 'beginner',
+    },
+    reverseAi
+  );
+
+  assert.equal(districtResult.toolTraces.length, 1);
+  assert.equal(districtResult.toolTraces[0].toolName, 'reverse_geocode_location');
+  assert.ok(districtResult.spatialPayload?.locationLabel);
+  assert.match(districtResult.reply, /Tiruvannamalai/);
+});

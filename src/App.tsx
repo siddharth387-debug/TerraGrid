@@ -46,6 +46,7 @@ function createInitialThread(coords: Coordinates): ChatThread {
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('workspace');
   const [coordinates, setCoordinates] = useState<Coordinates>(DEFAULT_COORDS);
+  const [radiusKm, setRadiusKm] = useState<number>(120);
   const [hoverCoordinates, setHoverCoordinates] = useState<Coordinates | null>(null);
   const [hubs, setHubs] = useState<GeocodeResult[]>([]);
   const [spatialPayload, setSpatialPayload] = useState<EnrichedSpatialPayload | null>(null);
@@ -97,7 +98,7 @@ export default function App() {
 
   const spatialAbortRef = useRef<AbortController | null>(null);
 
-  const fetchSpatialIntel = useCallback(async (coords: Coordinates) => {
+  const fetchSpatialIntel = useCallback(async (coords: Coordinates, radius: number) => {
     spatialAbortRef.current?.abort();
     const controller = new AbortController();
     spatialAbortRef.current = controller;
@@ -106,7 +107,7 @@ export default function App() {
     setSpatialError(null);
     try {
       const res = await fetch(
-        `/api/spatial-intel?lat=${coords.lat.toFixed(6)}&lon=${coords.lon.toFixed(6)}&radiusKm=120`,
+        `/api/spatial-intel?lat=${coords.lat.toFixed(6)}&lon=${coords.lon.toFixed(6)}&radiusKm=${radius}`,
         { signal: controller.signal }
       );
       const data = await readJsonSafe<EnrichedSpatialPayload & { error?: string }>(res);
@@ -144,8 +145,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    fetchSpatialIntel(coordinates);
-  }, [coordinates, fetchSpatialIntel]);
+    fetchSpatialIntel(coordinates, radiusKm);
+  }, [coordinates, radiusKm, fetchSpatialIntel]);
 
   const handleSelectCoordinates = useCallback((coords: Coordinates) => {
     setCoordinates({
@@ -195,8 +196,23 @@ export default function App() {
     [threads]
   );
 
+  const handleDeleteThread = useCallback(
+    (threadId: string) => {
+      setThreads((prev) => {
+        if (prev.length <= 1) return prev;
+        const remaining = prev.filter((t) => t.id !== threadId);
+        if (activeThreadId === threadId && remaining[0]) {
+          setActiveThreadId(remaining[0].id);
+        }
+        return remaining;
+      });
+    },
+    [activeThreadId]
+  );
+
   const handleFocusPayload = (payload: EnrichedSpatialPayload) => {
     setCoordinates(payload.coordinates);
+    setRadiusKm(payload.radiusKm || 120);
     setSpatialPayload(payload);
     setActiveTab('workspace');
   };
@@ -277,6 +293,9 @@ export default function App() {
 
       if (data.spatialPayload) {
         setCoordinates(data.spatialPayload.coordinates);
+        if (data.spatialPayload.radiusKm) {
+          setRadiusKm(data.spatialPayload.radiusKm);
+        }
         const ranPlants = data.toolTraces?.some((t) => t.toolName === 'search_gem_power_plants');
         const ranSubs = data.toolTraces?.some((t) => t.toolName === 'query_grid_substations');
         // Merge directly when core tools ran, otherwise enrich remaining layers
@@ -288,7 +307,7 @@ export default function App() {
         ) {
           setSpatialPayload(data.spatialPayload);
         } else {
-          fetchSpatialIntel(data.spatialPayload.coordinates);
+          fetchSpatialIntel(data.spatialPayload.coordinates, data.spatialPayload.radiusKm || radiusKm);
         }
       }
     } catch (err) {
@@ -318,7 +337,7 @@ export default function App() {
 
   const handleAnalyzeSite = () => {
     setActiveTab('workspace');
-    fetchSpatialIntel(coordinates);
+    fetchSpatialIntel(coordinates, radiusKm);
   };
 
   return (
@@ -368,6 +387,7 @@ export default function App() {
               onChangeAudienceMode={setAudienceMode}
               onSelectThread={handleSelectThread}
               onCreateThread={handleCreateThread}
+              onDeleteThread={handleDeleteThread}
               onSendMessage={handleSendMessage}
               onGeocodeSelect={handleGeocodeSelect}
               onFocusPayload={handleFocusPayload}
@@ -379,9 +399,11 @@ export default function App() {
               <div className="relative flex-1 min-h-[320px]">
                 <MapLibreVectorMap
                   coordinates={coordinates}
-                  radiusKm={spatialPayload?.radiusKm || 120}
+                  radiusKm={radiusKm}
                   powerPlants={spatialPayload?.powerPlants || []}
                   substations={spatialPayload?.substations || []}
+                  isLoading={loadingSpatial}
+                  onChangeRadiusKm={setRadiusKm}
                   onSelectCoordinates={handleSelectCoordinates}
                   onHoverCoordinates={setHoverCoordinates}
                 />

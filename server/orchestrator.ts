@@ -42,16 +42,29 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'geocode_location',
     description:
-      'Transform a place name, address, city, region, or energy project name into geographic latitude and longitude coordinates.',
+      'Transform a place name, district, address, city, region, or energy project name into geographic latitude and longitude coordinates.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         query: {
           type: Type.STRING,
-          description: 'Place name, address, or region (e.g., "Mojave Desert, CA", "Hornsea UK", "Atacama Chile").',
+          description: 'Place name, district, address, or region (e.g., "Tiruvannamalai, India", "Mojave Desert, CA", "Atacama Chile").',
         },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'reverse_geocode_location',
+    description:
+      'Look up the city, district, state, and country name for a pinned latitude and longitude coordinate on the map.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        lat: { type: Type.NUMBER, description: 'Latitude in decimal degrees (-90 to 90).' },
+        lon: { type: Type.NUMBER, description: 'Longitude in decimal degrees (-180 to 180).' },
+      },
+      required: ['lat', 'lon'],
     },
   },
   {
@@ -244,14 +257,43 @@ async function generateWithModelFallback(
   throw lastError instanceof Error ? lastError : new Error(formatGeminiErrorMessage(lastError));
 }
 
+function isGreetingOrAssistantQuestion(message: string): boolean {
+  const lower = message.trim().toLowerCase().replace(/[!?.,]+$/g, '');
+  if (!lower) return false;
+  if (
+    /^(hi|hii+|hello|hey|heya|hola|namaste|good morning|good afternoon|good evening|howdy|yo|sup|thanks|thank you|bye|goodbye|ok|okay|nice|cool)$/.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return /\b(who are you|what are you|what can you do|how can you help|about yourself|what is terragrid|how do i use|how does this (?:map|app|site|website) work|what do the (?:colors|dots|circles|lines|markers) mean|help me)\b/.test(
+    lower
+  );
+}
+
 function extractCandidatePlaceName(message: string): string | null {
   const trimmed = message.trim();
-  if (!trimmed) return null;
+  if (!trimmed || isGreetingOrAssistantQuestion(trimmed)) return null;
 
   // Direct place name or "lat, lon"
   if (trimmed.length <= 60 && !trimmed.includes('?') && trimmed.split(/\s+/).length <= 5) {
     const lower = trimmed.toLowerCase();
-    const genericWords = ['evaluate', 'analyze', 'check', 'status', 'plants', 'substations', 'solar', 'wind', 'here', 'this site'];
+    const genericWords = [
+      'evaluate',
+      'analyze',
+      'check',
+      'status',
+      'plants',
+      'substations',
+      'solar',
+      'wind',
+      'here',
+      'this site',
+      'this district',
+      'this map',
+      'help',
+    ];
     if (!genericWords.some((w) => lower === w)) {
       return trimmed;
     }
@@ -357,6 +399,23 @@ async function runDeterministicFallback(
   reason: string
 ): Promise<ChatTurnResult> {
   console.warn('[TerraGrid Orchestrator] Using deterministic spatial fallback:', reason);
+
+  if (isGreetingOrAssistantQuestion(input.message)) {
+    const friendlyReply = [
+      `Hey there! I'm **TerraGrid AI**, your friendly geospatial energy and grid companion.`,
+      '',
+      `Right now the map is pinned near **${input.activeCoordinates.lat.toFixed(4)}, ${input.activeCoordinates.lon.toFixed(4)}**. Here is what we can explore together:`,
+      '- **Ask about any district or city:** Type a place like *"Tell me about Tiruvannamalai district"* or *"Check solar in Mojave"* and I will move the map there.',
+      '- **Explore the map directly:** Click anywhere on the map to pin a spot. **Amber dots** are Solar plants, **Teal dots** are Wind farms, **Olive dots** are Storage, **White-ringed dots** are Substations, and the **dashed circle** shows your search radius (`25 km` to `250 km`).',
+      '- **Learn the basics:** Ask me anytime what terms like *GHI*, *capacity factor*, *MW*, or *substations* mean in plain English!',
+    ].join('\n');
+
+    return {
+      reply: friendlyReply,
+      toolTraces: [],
+    };
+  }
+
   const traces: ToolTrace[] = [];
   let targetCoords: Coordinates = { ...input.activeCoordinates };
 
@@ -451,18 +510,20 @@ export async function runTerraGridOrchestrator(
 
   const conceptualInstruction =
     audienceMode === 'beginner'
-      ? 'If the user asks a general conceptual question (e.g., what solar irradiance, wind power, capacity factor, LCOE, or a substation is), answer clearly using simple analogies without unnecessary location tool calls unless they also ask about a site.'
-      : 'If the user asks a general conceptual question, answer with precise engineering definitions, equations/relationships, and industry benchmarks without beginner analogies unless they also ask about a site.';
+      ? 'If the user asks a general conceptual question (e.g., what solar irradiance, wind power, capacity factor, LCOE, or a substation is), answer warmly using simple everyday analogies without unnecessary location tool calls unless they also ask about a site.'
+      : 'If the user asks a general conceptual question, answer politely with precise engineering definitions, equations/relationships, and industry benchmarks without beginner analogies unless they also ask about a site.';
 
   const audienceInstruction =
     audienceMode === 'beginner'
-      ? 'Audience mode is BEGINNER-FRIENDLY: Always preserve the exact tool-grounded technical numbers, units, and source citations, AND include a short "### In Plain English" section that translates jargon (such as GHI sunlight strength, why solar/wind capacity factors are below 100%, what MW/kV mean, and what a substation does) into intuitive, everyday language.'
-      : 'Audience mode is STRICT ENGINEER: Write exclusively for grid planners and renewable energy engineers. Do NOT include an "In Plain English" section, do NOT define basic terms (MW, kV, GHI, capacity factor, substation), and do NOT use everyday analogies—even if earlier turns in the conversation history used beginner style. Focus strictly on technical metrics, resource classification, hub-height wind shear, PV/wind capacity factors, MWh/MW annual yield, optimal tilt, LCOE, asset MW/fuel mix, and transmission interconnection (kV, distance, constraints).';
+      ? 'Audience mode is BEGINNER-FRIENDLY: Be warm, welcoming, and easy to follow. Start with a friendly 1-2 sentence takeaway, preserve all exact tool-grounded technical numbers, units, and source citations, AND include a short "### In Plain English" section that translates jargon (such as GHI sunlight strength, why solar/wind capacity factors are below 100%, what MW/kV mean, and what a substation does) into intuitive, everyday language.'
+      : 'Audience mode is STRICT ENGINEER: Be polite and clear, and write exclusively for grid planners and renewable energy engineers. Do NOT include an "In Plain English" section, do NOT define basic terms (MW, kV, GHI, capacity factor, substation), and do NOT use everyday analogies—even if earlier turns in the conversation history used beginner style. Focus strictly on technical metrics, resource classification, hub-height wind shear, PV/wind capacity factors, MWh/MW annual yield, optimal tilt, LCOE, asset MW/fuel mix, and transmission interconnection (kV, distance, constraints).';
 
   const systemInstruction = [
-    'You are TerraGrid AI, a geospatial renewable energy and electric grid engineering assistant.',
-    'You orchestrate real external spatial tools via function calling: Geocoding Service, NASA POWER Solar & Wind API, NREL Resource Data, Global Energy Monitor Plant DB, and Grid Substation Registry.',
+    'You are TerraGrid AI, a friendly, helpful geospatial renewable energy and electric grid assistant.',
+    'You orchestrate real external spatial tools via function calling: Geocoding Service (geocode_location and reverse_geocode_location), NASA POWER Solar & Wind API, NREL Resource Data, Global Energy Monitor Plant DB, and Grid Substation Registry.',
     `The user's current pinned map coordinate is lat=${input.activeCoordinates.lat.toFixed(6)}, lon=${input.activeCoordinates.lon.toFixed(6)}.`,
+    'GREETINGS & SELF QUESTIONS: If the user says hi, greets you, thanks you, or asks about you (who you are, what TerraGrid AI does, or how to use the app), respond warmly and conversationally like a friendly teammate without calling unnecessary external tools. Mention you can look up any district, check solar/wind potential, inspect nearby power plants and substations, or explain the map.',
+    'MAP & DISTRICT QUESTIONS: If the user asks about the map visuals, explain clearly that Amber dots = Solar plants, Teal dots = Wind farms, Olive dots = Storage, White-ringed dots = Substations, the dashed circle = the selected search radius (25-250 km), and dashed lines connect to the 3 nearest substations. If they ask about the currently pinned district/place (e.g., "where am I?", "tell me about this district"), call reverse_geocode_location (or geocode_location if they name a district) along with the relevant data tools to give a helpful overview of that district and its clean-energy profile.',
     conceptualInstruction,
     'Whenever the user asks about a named location, call geocode_location first to resolve its coordinates.',
     'Whenever evaluating energy potential, site viability, generation assets, or transmission interconnection, call the relevant data tools (NASA POWER, NREL, GEM Plant DB, Grid Substation Registry) before answering.',
@@ -579,6 +640,21 @@ export async function runTerraGridOrchestrator(
                 summary = `No match for ${q}`;
               }
               resultObj = { results: geo.results };
+              break;
+            }
+
+            case 'reverse_geocode_location': {
+              sourceName = 'Geocoding Service';
+              const lat = clampLat(args.lat, targetCoords.lat);
+              const lon = clampLon(args.lon, targetCoords.lon);
+              targetCoords = { lat, lon };
+              const rev = await reverseGeocode(lat, lon);
+              cacheStatus = rev.cached ? 'HIT' : 'MISS';
+              if (rev.cached) cacheHits += 1;
+              else cacheMisses += 1;
+              resolvedLocationLabel = rev.result.displayName;
+              summary = `${rev.result.name} (${rev.result.region || rev.result.country || 'Sector'})`;
+              resultObj = rev.result;
               break;
             }
 

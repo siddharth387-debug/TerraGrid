@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, MapPin, Search } from 'lucide-react';
+import { Download, MapPin, Printer, Search } from 'lucide-react';
 import type {
   Coordinates,
   EnrichedSpatialPayload,
@@ -21,6 +21,7 @@ export const ResourceDataView: React.FC<ResourceDataViewProps> = ({
   const [plantQuery, setPlantQuery] = useState('');
   const [minVoltageKv, setMinVoltageKv] = useState<number>(0);
   const [hoverMonthIdx, setHoverMonthIdx] = useState<number | null>(null);
+  const [plantSizeMw, setPlantSizeMw] = useState<number>(50);
 
   const fuelOptions = ['All', 'Solar', 'Wind', 'Storage', 'Natural Gas', 'Hydro', 'Nuclear', 'Coal'];
 
@@ -133,7 +134,15 @@ export const ResourceDataView: React.FC<ResourceDataViewProps> = ({
               {payload.locationLabel || 'Site Resource & Infrastructure Report'}
             </h1>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 no-print">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1C2314] bg-[#FFFFFF] hover:bg-[#EFEFE8] border border-[#D4DACB] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Print Report</span>
+            </button>
             <button
               type="button"
               onClick={handleExportCsv}
@@ -387,11 +396,50 @@ export const ResourceDataView: React.FC<ResourceDataViewProps> = ({
                     {payload.nrelResource.optimalTiltDeg}°
                   </span>
                 </div>
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex items-center justify-between py-2 border-b border-[#EFEFE8]">
                   <span className="text-[#525E44]">Estimated LCOE (Solar / Wind)</span>
                   <span className="font-mono tabular-nums font-semibold text-[#1C2314]">
                     ${payload.nrelResource.estimatedSolarLcoeUsdMwh} / ${payload.nrelResource.estimatedWindLcoeUsdMwh} MWh
                   </span>
+                </div>
+
+                {/* Quick Plant Output Estimator */}
+                <div className="pt-2 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#525E44]">
+                      Annual Output Estimator
+                    </span>
+                    <div className="inline-flex items-center gap-1 bg-[#F6F6F1] border border-[#D4DACB] rounded-md p-0.5 no-print">
+                      {[1, 10, 50, 100].map((mw) => (
+                        <button
+                          key={mw}
+                          type="button"
+                          onClick={() => setPlantSizeMw(mw)}
+                          className={`px-1.5 py-0.5 text-[10px] font-mono rounded transition-colors cursor-pointer ${
+                            plantSizeMw === mw
+                              ? 'bg-[#273317] text-white'
+                              : 'text-[#525E44] hover:text-[#1C2314]'
+                          }`}
+                        >
+                          {mw}MW
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="bg-[#F6F6F1] border border-[#D4DACB] rounded-lg px-3 py-2 grid grid-cols-2 gap-2 font-mono tabular-nums">
+                    <div>
+                      <div className="text-[10px] text-[#525E44]">Solar ({plantSizeMw} MW)</div>
+                      <div className="text-xs font-bold text-[#B87314]">
+                        {(payload.nrelResource.estimatedPvYieldMwhPerMw * plantSizeMw).toLocaleString()} MWh/yr
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[#525E44]">Wind ({plantSizeMw} MW)</div>
+                      <div className="text-xs font-bold text-[#1F6878]">
+                        {(payload.nrelResource.estimatedWindYieldMwhPerMw * plantSizeMw).toLocaleString()} MWh/yr
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
