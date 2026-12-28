@@ -458,38 +458,55 @@ export async function fetchNrelResourceData(lat: number, lon: number, nasaData?:
   }
 
   const solarBase = nasaData ?? (await fetchNasaPowerSolarWind(lat, lon));
-  let ghi = solarBase.annualGhiKwhM2Day;
+  const ghi = solarBase.annualGhiKwhM2Day;
+  const optimalTiltDeg = Math.round(Math.min(50, Math.max(8, Math.abs(lat) * 0.82)));
   let sourceLabel = 'NREL Resource Yield Model (calibrated to NASA POWER)';
   let dataQuality: 'live' | 'modeled' = 'modeled';
 
-  // Try official NREL Solar Resource API when key or DEMO_KEY is available
+  // Baseline NASA-calibrated PVWatts-style capacity factor with temperature derating
+  const tempPenalty = Math.max(0, (solarBase.annualTempC - 20) * 0.003);
+  let pvCf = Math.max(9.5, Math.min(34.5, (ghi / 24) * 100 * 1.12 * (1 - tempPenalty)));
+  let pvYield = Math.round((pvCf / 100) * 8760);
+
+  // Try official NREL PVWatts v8 API (developer.nlr.gov) for live AC yield & capacity factor
   try {
     const nrelKey = process.env.NREL_API_KEY || 'DEMO_KEY';
-    const url = new URL('https://developer.nrel.gov/api/solar/solar_resource/v1.json');
+    const url = new URL('https://developer.nlr.gov/api/pvwatts/v8.json');
     url.searchParams.set('api_key', nrelKey);
     url.searchParams.set('lat', lat.toFixed(4));
     url.searchParams.set('lon', lon.toFixed(4));
+    url.searchParams.set('system_capacity', '1000'); // 1 MW DC reference plant
+    url.searchParams.set('azimuth', lat >= 0 ? '180' : '0');
+    url.searchParams.set('tilt', String(optimalTiltDeg));
+    url.searchParams.set('array_type', '1'); // Fixed open rack
+    url.searchParams.set('module_type', '0'); // Standard
+    url.searchParams.set('losses', '14');
 
-    const res = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' } }, 4500);
+    const res = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' } }, 5500);
     if (res.ok) {
       const json = (await res.json()) as {
-        outputs?: { avg_ghi?: { annual?: number } };
+        outputs?: {
+          ac_annual?: number;
+          capacity_factor?: number;
+        };
       };
-      const nrelGhi = json.outputs?.avg_ghi?.annual;
-      if (typeof nrelGhi === 'number' && nrelGhi > 0) {
-        ghi = Number(nrelGhi.toFixed(2));
-        sourceLabel = 'NREL Solar Resource API v1 (NSRDB)';
+      const apiCf = json.outputs?.capacity_factor;
+      const apiAcAnnualKwh = json.outputs?.ac_annual;
+      if (
+        typeof apiCf === 'number' &&
+        apiCf > 0 &&
+        typeof apiAcAnnualKwh === 'number' &&
+        apiAcAnnualKwh > 0
+      ) {
+        pvCf = apiCf;
+        pvYield = Math.round(apiAcAnnualKwh / 1000); // kWh per 1 MW -> MWh/MW
+        sourceLabel = 'NREL PVWatts v8 API (NSRDB)';
         dataQuality = 'live';
       }
     }
   } catch {
-    // Use NASA POWER calibrated NREL methodology outside NSRDB Americas bounds or when DEMO_KEY throttles
+    // Fall back to NASA POWER calibrated yield when outside NSRDB station bounds or DEMO_KEY throttles
   }
-
-  // Standard utility-scale PVWatts-style capacity factor with temperature derating
-  const tempPenalty = Math.max(0, (solarBase.annualTempC - 20) * 0.003);
-  const pvCf = Math.max(9.5, Math.min(34.5, (ghi / 24) * 100 * 1.12 * (1 - tempPenalty)));
-  const pvYield = Math.round((pvCf / 100) * 8760);
 
   // IEC / NREL Wind Power Class estimation at 80m-100m hub extrapolation (power law alpha=0.14)
   const v80 = solarBase.annualWindSpeed50m * Math.pow(80 / 50, 0.14);
@@ -514,7 +531,6 @@ export async function fetchNrelResourceData(lat: number, lon: number, nasaData?:
       ? 'Class 2–3 · Moderate Wind'
       : 'Class 1 · Low Wind';
 
-  const optimalTiltDeg = Math.round(Math.min(50, Math.max(8, Math.abs(lat) * 0.82)));
   const estimatedSolarLcoeUsdMwh = Number((1050000 * 0.082 / Math.max(800, pvYield)).toFixed(1));
   const estimatedWindLcoeUsdMwh = Number((1380000 * 0.085 / Math.max(1000, windYield)).toFixed(1));
   const hybridSuitabilityIndex = Math.round(Math.min(99, pvCf * 1.45 + windCf * 0.95));

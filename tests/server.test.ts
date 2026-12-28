@@ -3,7 +3,12 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApiApp } from '../server/app.ts';
 import { geocodeQuery, haversineKm } from '../server/connectors.ts';
-import { formatDeterministicSiteReport, sanitizeLlmFormatting } from '../server/orchestrator.ts';
+import {
+  formatDeterministicSiteReport,
+  type GeminiModelsClient,
+  runTerraGridOrchestrator,
+  sanitizeLlmFormatting,
+} from '../server/orchestrator.ts';
 import { spatialCache } from '../server/spatialCache.ts';
 import type { EnrichedSpatialPayload } from '../src/types/terragrid.ts';
 
@@ -220,4 +225,85 @@ test('sanitizeLlmFormatting converts LaTeX unit blocks into plain Unicode text',
     cleaned,
     'GHI: 5.41 kWh/m²/day, Temp: 27.85°C, LCOE: $39.9/MWh, CF: 24.7%'
   );
+});
+
+test('runTerraGridOrchestrator propagates tool radiusKm and enforces engineer prompt rules', async () => {
+  let callCount = 0;
+  let capturedSystemInstruction = '';
+  let capturedUserPrompt = '';
+
+  const mockAi = {
+    models: {
+      generateContent: async (req: {
+        contents: Array<{ role?: string; parts?: Array<{ text?: string }> }>;
+        config?: { systemInstruction?: string };
+      }) => {
+        callCount += 1;
+        if (callCount === 1) {
+          capturedSystemInstruction = String(req.config?.systemInstruction || '');
+          capturedUserPrompt = String(req.contents[req.contents.length - 1]?.parts?.[0]?.text || '');
+          return {
+            candidates: [{ content: { role: 'model', parts: [] } }],
+            functionCalls: [
+              {
+                id: 'call-1',
+                name: 'search_gem_power_plants',
+                args: { lat: 35.011, lon: -117.328, radiusKm: 150 },
+              },
+            ],
+          };
+        }
+        return {
+          text: '### Engineering Assessment\nSolar GHI: $5.81\\text{ kWh/m}^2\\text{/day}$.',
+          functionCalls: [],
+        };
+      },
+    },
+  } as unknown as GeminiModelsClient;
+
+  const result = await runTerraGridOrchestrator(
+    {
+      message: 'Search plants within 150 km',
+      history: [],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'engineer',
+    },
+    mockAi
+  );
+
+  assert.equal(callCount, 2);
+  assert.match(capturedSystemInstruction, /STRICT ENGINEER/);
+  assert.match(capturedUserPrompt, /\[Response Mode: ENGINEER/);
+  assert.equal(result.spatialPayload?.radiusKm, 150);
+  assert.equal(result.toolTraces.length, 1);
+  assert.equal(result.toolTraces[0].toolName, 'search_gem_power_plants');
+  assert.match(result.reply, /5\.81 kWh\/m²\/day/);
+});
+
+test('runTerraGridOrchestrator falls back cleanly on 503 outage and extracts lowercase city names', async () => {
+  const failingAi = {
+    models: {
+      generateContent: async () => {
+        throw new Error('503 Service Unavailable: high demand');
+      },
+    },
+  } as unknown as GeminiModelsClient;
+
+  const result = await runTerraGridOrchestrator(
+    {
+      message: 'check solar potential in tirunelveli please',
+      history: [],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'beginner',
+    },
+    failingAi
+  );
+
+  assert.ok(result.spatialPayload);
+  assert.ok(
+    result.spatialPayload.coordinates.lat > 8 && result.spatialPayload.coordinates.lat < 9.5,
+    `Expected Tirunelveli lat ~8.7, got ${result.spatialPayload.coordinates.lat}`
+  );
+  assert.match(result.reply, /In Plain English \(For Beginners\)/);
+  assert.doesNotMatch(result.reply, /503 Service Unavailable/);
 });

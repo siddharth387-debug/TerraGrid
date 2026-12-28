@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ArchitectureView } from './components/ArchitectureView';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { CoordinateHud } from './components/CoordinateHud';
 import { LlmChatPanel } from './components/LlmChatPanel';
 import { MapLibreVectorMap } from './components/MapLibreVectorMap';
-import { ResourceDataView } from './components/ResourceDataView';
 import { SiteTelemetryStrip } from './components/SiteTelemetryStrip';
-import { SpatialCacheView } from './components/SpatialCacheView';
 import { type ActiveTab, TopBar } from './components/TopBar';
 import { readJsonSafe } from './lib/http';
+
+const ResourceDataView = lazy(() =>
+  import('./components/ResourceDataView').then((m) => ({ default: m.ResourceDataView }))
+);
+const SpatialCacheView = lazy(() =>
+  import('./components/SpatialCacheView').then((m) => ({ default: m.SpatialCacheView }))
+);
+const ArchitectureView = lazy(() =>
+  import('./components/ArchitectureView').then((m) => ({ default: m.ArchitectureView }))
+);
 import type {
   AudienceMode,
   ChatMessage,
@@ -88,23 +95,43 @@ export default function App() {
     }
   }, [threads]);
 
+  const spatialAbortRef = useRef<AbortController | null>(null);
+
   const fetchSpatialIntel = useCallback(async (coords: Coordinates) => {
+    spatialAbortRef.current?.abort();
+    const controller = new AbortController();
+    spatialAbortRef.current = controller;
+
     setLoadingSpatial(true);
     setSpatialError(null);
     try {
       const res = await fetch(
-        `/api/spatial-intel?lat=${coords.lat.toFixed(6)}&lon=${coords.lon.toFixed(6)}&radiusKm=120`
+        `/api/spatial-intel?lat=${coords.lat.toFixed(6)}&lon=${coords.lon.toFixed(6)}&radiusKm=120`,
+        { signal: controller.signal }
       );
       const data = await readJsonSafe<EnrichedSpatialPayload & { error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Failed to fetch spatial intelligence');
       }
-      setSpatialPayload(data);
+      if (!controller.signal.aborted) {
+        setSpatialPayload(data);
+      }
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
       setSpatialError(err instanceof Error ? err.message : 'Spatial query failed');
     } finally {
-      setLoadingSpatial(false);
+      if (spatialAbortRef.current === controller) {
+        setLoadingSpatial(false);
+      }
     }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      spatialAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -153,6 +180,20 @@ export default function App() {
     setThreads((prev) => [fresh, ...prev]);
     setActiveThreadId(fresh.id);
   };
+
+  const handleSelectThread = useCallback(
+    (threadId: string) => {
+      setActiveThreadId(threadId);
+      const selected = threads.find((t) => t.id === threadId);
+      if (selected?.coordinates) {
+        setCoordinates({
+          lat: Number(selected.coordinates.lat.toFixed(6)),
+          lon: Number(selected.coordinates.lon.toFixed(6)),
+        });
+      }
+    },
+    [threads]
+  );
 
   const handleFocusPayload = (payload: EnrichedSpatialPayload) => {
     setCoordinates(payload.coordinates);
@@ -325,7 +366,7 @@ export default function App() {
               activeThreadId={activeThreadId}
               audienceMode={audienceMode}
               onChangeAudienceMode={setAudienceMode}
-              onSelectThread={setActiveThreadId}
+              onSelectThread={handleSelectThread}
               onCreateThread={handleCreateThread}
               onSendMessage={handleSendMessage}
               onGeocodeSelect={handleGeocodeSelect}
@@ -371,20 +412,30 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'resources' && (
-          <ResourceDataView
-            payload={spatialPayload}
-            loading={loadingSpatial}
-            onJumpToMap={(coords) => {
-              handleSelectCoordinates(coords);
-              setActiveTab('workspace');
-            }}
-          />
+        {activeTab !== 'workspace' && (
+          <Suspense
+            fallback={
+              <div className="h-full flex items-center justify-center bg-[#F6F6F1] text-xs text-[#525E44]">
+                Loading module...
+              </div>
+            }
+          >
+            {activeTab === 'resources' && (
+              <ResourceDataView
+                payload={spatialPayload}
+                loading={loadingSpatial}
+                onJumpToMap={(coords) => {
+                  handleSelectCoordinates(coords);
+                  setActiveTab('workspace');
+                }}
+              />
+            )}
+
+            {activeTab === 'cache' && <SpatialCacheView />}
+
+            {activeTab === 'architecture' && <ArchitectureView coordinates={coordinates} />}
+          </Suspense>
         )}
-
-        {activeTab === 'cache' && <SpatialCacheView />}
-
-        {activeTab === 'architecture' && <ArchitectureView coordinates={coordinates} />}
       </main>
     </div>
   );

@@ -206,7 +206,7 @@ function isTransientOrModelError(err: unknown): boolean {
 }
 
 async function generateWithModelFallback(
-  ai: GoogleGenAI,
+  ai: GeminiModelsClient,
   contents: Content[],
   systemInstruction: string
 ) {
@@ -257,9 +257,15 @@ function extractCandidatePlaceName(message: string): string | null {
     }
   }
 
-  const patternMatch = trimmed.match(/\b(?:at|in|near|for|geocode|compare)\s+([A-Z][a-zA-Z0-9\s,.-]{2,45})/);
+  const patternMatch = trimmed.match(/\b(?:at|in|near|for|geocode|compare)\s+([a-zA-Z0-9][a-zA-Z0-9\s,.-]{1,45})/i);
   if (patternMatch?.[1]) {
-    return patternMatch[1].replace(/[?.!]+$/, '').trim();
+    const cleaned = patternMatch[1]
+      .replace(/[?.!]+$/, '')
+      .replace(/\s+\b(?:please|now|today|site|area|region)\b$/i, '')
+      .trim();
+    if (cleaned.length >= 2) {
+      return cleaned;
+    }
   }
   return null;
 }
@@ -432,8 +438,15 @@ async function runDeterministicFallback(
   };
 }
 
-export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<ChatTurnResult> {
-  const ai = getGeminiClient();
+export interface GeminiModelsClient {
+  models: Pick<GoogleGenAI['models'], 'generateContent'>;
+}
+
+export async function runTerraGridOrchestrator(
+  input: ChatTurnInput,
+  aiClient?: GeminiModelsClient
+): Promise<ChatTurnResult> {
+  const ai = aiClient ?? getGeminiClient();
   const audienceMode: AudienceMode = input.audienceMode === 'engineer' ? 'engineer' : 'beginner';
 
   const conceptualInstruction =
@@ -483,6 +496,7 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
   let nrelResource: NrelResourceData | undefined;
   let powerPlants: PowerPlant[] = [];
   let substations: GridSubstation[] = [];
+  let effectiveRadiusKm = 120;
   let cacheHits = 0;
   let cacheMisses = 0;
   let usedTools = false;
@@ -517,7 +531,7 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
         spatialPayload = {
           coordinates: targetCoords,
           locationLabel: resolvedLocationLabel,
-          radiusKm: 120,
+          radiusKm: effectiveRadiusKm,
           nasaPower,
           nrelResource,
           powerPlants,
@@ -602,9 +616,10 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
               sourceName = 'Global Energy Monitor Plant DB';
               const lat = clampLat(args.lat, targetCoords.lat);
               const lon = clampLon(args.lon, targetCoords.lon);
-              const radiusKm = Number(args.radiusKm) || 120;
+              const radiusKm = Math.min(350, Math.max(10, Number(args.radiusKm) || 120));
               const fuelType = typeof args.fuelType === 'string' ? args.fuelType : undefined;
               targetCoords = { lat, lon };
+              effectiveRadiusKm = Math.max(effectiveRadiusKm, radiusKm);
               const res = await searchGemPowerPlants(lat, lon, radiusKm, fuelType);
               powerPlants = res.plants;
               cacheStatus = res.cached ? 'HIT' : 'MISS';
@@ -619,9 +634,10 @@ export async function runTerraGridOrchestrator(input: ChatTurnInput): Promise<Ch
               sourceName = 'Grid Substation Registry';
               const lat = clampLat(args.lat, targetCoords.lat);
               const lon = clampLon(args.lon, targetCoords.lon);
-              const radiusKm = Number(args.radiusKm) || 100;
+              const radiusKm = Math.min(350, Math.max(10, Number(args.radiusKm) || 100));
               const minKv = Number(args.minVoltageKv) || 0;
               targetCoords = { lat, lon };
+              effectiveRadiusKm = Math.max(effectiveRadiusKm, radiusKm);
               const res = await queryGridSubstations(lat, lon, radiusKm, minKv);
               substations = res.substations;
               cacheStatus = res.cached ? 'HIT' : 'MISS';
