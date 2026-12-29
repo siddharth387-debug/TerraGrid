@@ -212,7 +212,8 @@ test('formatDeterministicSiteReport includes plain-English explanation in beginn
 
   const engineerText = formatDeterministicSiteReport(samplePayload, 'engineer');
   assert.doesNotMatch(engineerText, /In Plain English \(For Beginners\)/);
-  assert.match(engineerText, /Solar & Wind Resource Summary/);
+  assert.match(engineerText, /Engineering Site Assessment:/);
+  assert.match(engineerText, /Site Telemetry & Resource Classification/);
   assert.match(engineerText, /5\.81 kWh\/m²\/day/);
   assert.match(engineerText, /Kramer Junction 230kV/);
 });
@@ -272,8 +273,8 @@ test('runTerraGridOrchestrator propagates tool radiusKm and enforces engineer pr
   );
 
   assert.equal(callCount, 2);
-  assert.match(capturedSystemInstruction, /STRICT ENGINEER/);
-  assert.match(capturedUserPrompt, /\[Response Mode: ENGINEER/);
+  assert.match(capturedSystemInstruction, /STRICT ENGINEERING MODE/);
+  assert.match(capturedUserPrompt, /\[MODE: STRICT ENGINEERING BRIEF/);
   assert.equal(result.spatialPayload?.radiusKm, 150);
   assert.equal(result.toolTraces.length, 1);
   assert.equal(result.toolTraces[0].toolName, 'search_gem_power_plants');

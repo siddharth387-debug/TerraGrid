@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Check,
-  ChevronDown,
   ChevronRight,
   Copy,
   History,
@@ -126,11 +125,17 @@ function renderInlineFormatted(line: string): React.ReactNode {
   });
 }
 
-const SUGGESTED_PROMPTS = [
+const BEGINNER_SUGGESTED_PROMPTS = [
   'I am new to renewable energy — explain in simple terms whether this site is better for solar or wind, and what the numbers mean.',
-  'Evaluate solar and wind viability at the pinned coordinate and list the nearest substations.',
+  'Tell me about this district on the map and whether it is good for solar.',
   'What do GHI, capacity factor, and substations mean in solar & wind planning?',
   'Geocode Atacama Desert, Chile and compare its solar capacity factor against this site.',
+];
+
+const ENGINEER_SUGGESTED_PROMPTS = [
+  'Provide a full technical solar/wind resource assessment, PVWatts CF, LCOE, and substation interconnection brief for the pinned site.',
+  'Query GEM power plants within 150 km and summarize capacity mix (MW), status, and nearest >=230 kV transmission substations.',
+  'Compare PV capacity factor, 80m extrapolated wind class, optimal tilt, and LCOE between the pinned site and Atacama Desert, Chile.',
 ];
 
 export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
@@ -155,12 +160,13 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
 
   const [promptInput, setPromptInput] = useState('');
   const [showHistory, setShowHistory] = useState(false);
-  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0];
   const messages: ChatMessage[] = activeThread?.messages || [];
+  const suggestedPrompts =
+    audienceMode === 'engineer' ? ENGINEER_SUGGESTED_PROMPTS : BEGINNER_SUGGESTED_PROMPTS;
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -197,10 +203,6 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
     if (!trimmed || isSending) return;
     setPromptInput('');
     await onSendMessage(trimmed);
-  };
-
-  const toggleTrace = (msgId: string) => {
-    setExpandedTraces((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
   };
 
   const handleCopyMessage = async (msgId: string, content: string) => {
@@ -408,21 +410,12 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
       {/* Conversation Stream */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
         {messages.length === 0 ? (
-          <div className="space-y-3 py-2">
-            <div className="bg-[#FFFFFF] border border-[#D4DACB] rounded-xl p-4 space-y-2">
-              <h3 className="text-sm font-semibold text-[#1C2314]">
-                TerraGrid Geospatial Orchestrator
-              </h3>
-              <p className="text-xs leading-relaxed text-[#525E44]">
-                Say hi, ask about the pinned district or what the map shows, or explore solar, wind, power plants, and substations. In{' '}
-                <strong className="text-[#1C2314]">Beginner</strong> mode, TerraGrid pairs live data with friendly, plain-English explanations.
-              </p>
-            </div>
+          <div className="space-y-3 py-1">
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-[#525E44] px-1">
-                Suggested Queries
+                {audienceMode === 'engineer' ? 'Engineering Queries' : 'Suggested Queries'}
               </div>
-              {SUGGESTED_PROMPTS.map((sample) => (
+              {suggestedPrompts.map((sample) => (
                 <button
                   key={sample}
                   type="button"
@@ -446,7 +439,6 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
               );
             }
 
-            const tracesOpen = Boolean(expandedTraces[msg.id]);
             const prevUserMsg = [...messages.slice(0, msgIdx)]
               .reverse()
               .find((m) => m.role === 'user');
@@ -494,46 +486,6 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
                         </button>
                       </div>
                     </>
-                  )}
-
-                  {/* Function Call / Orchestrator Trace Summary */}
-                  {msg.toolTraces && msg.toolTraces.length > 0 && (
-                    <div className="pt-2 border-t border-[#EFEFE8]">
-                      <button
-                        type="button"
-                        onClick={() => toggleTrace(msg.id)}
-                        className="flex items-center gap-1.5 text-[11px] font-medium text-[#525E44] hover:text-[#1C2314] cursor-pointer"
-                      >
-                        {tracesOpen ? (
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {msg.toolTraces.length} external tool{' '}
-                          {msg.toolTraces.length === 1 ? 'call' : 'calls'} executed
-                        </span>
-                      </button>
-
-                      {tracesOpen && (
-                        <div className="mt-2 space-y-1.5">
-                          {msg.toolTraces.map((trace) => (
-                            <div
-                              key={trace.id}
-                              className="bg-[#F6F6F1] border border-[#D4DACB] rounded-md px-2.5 py-1.5 text-[11px]"
-                            >
-                              <div className="flex items-center justify-between gap-2 font-medium text-[#1C2314]">
-                                <span className="truncate">{trace.sourceName}</span>
-                                <span className="font-mono tabular-nums text-[10px] text-[#525E44] shrink-0">
-                                  {trace.cacheStatus} · {trace.durationMs}ms
-                                </span>
-                              </div>
-                              <div className="text-[#525E44] mt-0.5 truncate">{trace.summary}</div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
                   )}
 
                   {/* Enriched Spatial Payload Action */}
@@ -584,7 +536,11 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
             type="text"
             value={promptInput}
             onChange={(e) => setPromptInput(e.target.value)}
-            placeholder="Say hi, ask about this district, or any location..."
+            placeholder={
+              audienceMode === 'engineer'
+                ? 'Enter site coordinates, radius query, or interconnection check...'
+                : 'Say hi, ask about this district, or any location...'
+            }
             aria-label="Ask TerraGrid AI"
             className="flex-1 bg-transparent py-1.5 text-xs text-[#1C2314] placeholder:text-[#525E44]/70 focus:outline-none"
           />

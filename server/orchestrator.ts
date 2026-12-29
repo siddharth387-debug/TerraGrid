@@ -341,6 +341,41 @@ export function formatDeterministicSiteReport(
     )
     .join('\n');
 
+  if (audienceMode === 'engineer') {
+    const engineerLines = [
+      `### Engineering Site Assessment: ${payload.locationLabel || `${payload.coordinates.lat.toFixed(4)}, ${payload.coordinates.lon.toFixed(4)}`}`,
+      `*Direct Connector Telemetry (LLM narrative offline)*`,
+      '',
+      '### 1. Site Telemetry & Resource Classification',
+      `- **Coordinates:** ${payload.coordinates.lat.toFixed(6)}, ${payload.coordinates.lon.toFixed(6)} (Search radius: ${payload.radiusKm} km)`,
+      payload.nasaPower
+        ? `- **NASA POWER (${payload.nasaPower.dataQuality.toUpperCase()}):** GHI **${payload.nasaPower.annualGhiKwhM2Day} kWh/m²/day** (Clear-sky ${payload.nasaPower.annualClearSkyKwhM2Day} kWh/m²/day), WS50M **${payload.nasaPower.annualWindSpeed50m} m/s**, WS10M **${payload.nasaPower.annualWindSpeed10m} m/s**, T2M **${payload.nasaPower.annualTempC}°C**`
+        : '- **NASA POWER:** Unavailable',
+      payload.nrelResource
+        ? `- **Resource Classes:** ${payload.nrelResource.solarResourceClass} | ${payload.nrelResource.windResourceClass} | Classification: **${payload.nrelResource.primaryResource}** (Hybrid Index: ${payload.nrelResource.hybridSuitabilityIndex})`
+        : '- **Resource Classes:** Unavailable',
+      '',
+      '### 2. Yield, Capacity Factor & Economics',
+      payload.nrelResource
+        ? `- **Solar PV (${payload.nrelResource.dataQuality.toUpperCase()}):** CF **${payload.nrelResource.pvCapacityFactorPct}%**, Specific Yield **${payload.nrelResource.estimatedPvYieldMwhPerMw} MWh/MW**, Optimal Fixed Tilt **${payload.nrelResource.optimalTiltDeg}°**, Est. LCOE **$${payload.nrelResource.estimatedSolarLcoeUsdMwh}/MWh**`
+        : '- **Solar PV:** Unavailable',
+      payload.nrelResource
+        ? `- **Wind (80m extrapolated):** CF **${payload.nrelResource.windCapacityFactorPct}%**, Specific Yield **${payload.nrelResource.estimatedWindYieldMwhPerMw} MWh/MW**, Est. LCOE **$${payload.nrelResource.estimatedWindLcoeUsdMwh}/MWh**`
+        : '- **Wind:** Unavailable',
+      '',
+      '### 3. Grid Interconnection & Generation Assets',
+      nearestSub
+        ? `- **Nearest Substation:** **${nearestSub.name}** (${nearestSub.substationType}) — **${
+            nearestSub.voltageKv !== null ? `${nearestSub.voltageKv} kV` : 'Unrated'
+          }**, **${nearestSub.distanceKm} km**, Operator: ${nearestSub.operator}`
+        : `- **Nearest Substation:** 0 substations indexed within ${payload.radiusKm} km`,
+      `- **Indexed Substations (${payload.radiusKm} km):** ${payload.substations.length}`,
+      `- **Indexed Power Plants (${payload.radiusKm} km):** ${payload.powerPlants.length}`,
+      topPlants || `- 0 plants indexed within ${payload.radiusKm} km.`,
+    ];
+    return engineerLines.join('\n');
+  }
+
   const replyLines = [
     `### ${payload.locationLabel || `${payload.coordinates.lat.toFixed(4)}, ${payload.coordinates.lon.toFixed(4)}`}`,
     '*Note: AI narrative synthesis is temporarily unavailable; displaying direct verified telemetry from TerraGrid\'s spatial connectors.*',
@@ -401,6 +436,18 @@ async function runDeterministicFallback(
   console.warn('[TerraGrid Orchestrator] Using deterministic spatial fallback:', reason);
 
   if (isGreetingOrAssistantQuestion(input.message)) {
+    if (input.audienceMode === 'engineer') {
+      return {
+        reply: [
+          '### TerraGrid Engineering Console',
+          `- **Active Pinned Coordinate:** ${input.activeCoordinates.lat.toFixed(6)}, ${input.activeCoordinates.lon.toFixed(6)}`,
+          '- **Available Modules:** NASA POWER (GHI, WS50M, WS10M, T2M), NREL PVWatts v8 (CF, MWh/MW, tilt, LCOE), GEM/OSM Plant DB, Grid Substation Registry.',
+          '- **Action:** Specify target coordinates, district/hub name, search radius (km), or minimum substation voltage (kV) for technical evaluation.',
+        ].join('\n'),
+        toolTraces: [],
+      };
+    }
+
     const friendlyReply = [
       `Hey there! I'm **TerraGrid AI**, your friendly geospatial energy and grid companion.`,
       '',
@@ -508,34 +555,48 @@ export async function runTerraGridOrchestrator(
   const ai = aiClient ?? getGeminiClient();
   const audienceMode: AudienceMode = input.audienceMode === 'engineer' ? 'engineer' : 'beginner';
 
-  const conceptualInstruction =
-    audienceMode === 'beginner'
-      ? 'If the user asks a general conceptual question (e.g., what solar irradiance, wind power, capacity factor, LCOE, or a substation is), answer warmly using simple everyday analogies without unnecessary location tool calls unless they also ask about a site.'
-      : 'If the user asks a general conceptual question, answer politely with precise engineering definitions, equations/relationships, and industry benchmarks without beginner analogies unless they also ask about a site.';
+  const systemInstruction =
+    audienceMode === 'engineer'
+      ? [
+          'You are TerraGrid AI in STRICT ENGINEERING MODE, a technical solar, wind, and electric-grid interconnection analysis system for utility planners and renewable energy engineers.',
+          'You orchestrate external spatial tools via function calling: Geocoding Service (geocode_location and reverse_geocode_location), NASA POWER Solar & Wind API, NREL Resource Data, Global Energy Monitor Plant DB, and Grid Substation Registry.',
+          `Active pinned map coordinate: lat=${input.activeCoordinates.lat.toFixed(6)}, lon=${input.activeCoordinates.lon.toFixed(6)}.`,
+          'TONE & FORMAT MANDATE: Write strictly as an engineering technical brief. Zero greetings, zero casual chat filler, zero everyday analogies, zero "In Plain English" sections, and do NOT explain basic terms (MW, kV, GHI, capacity factor, LCOE, substation)—even if earlier messages in conversation history were casual or beginner-style.',
+          'If the user greets you or asks about capabilities, respond with a concise 3-bullet engineering console status (active coordinates, available connectors/metrics, and expected technical inputs).',
+          'For site, district, or interconnection queries, resolve coordinates via geocode_location or reverse_geocode_location, execute the relevant resource and grid tools, and structure the output under these exact headings: "### Site Telemetry & Resource Classification", "### Yield, Capacity Factor & Economics", "### Generation & Transmission Interconnection", and "### Engineering Constraints & Provenance".',
+          'Include exact quantitative values and units (kWh/m²/day, m/s, °C, MW, kV, km, %, $/MWh, °) with source and dataQuality ("live" vs "modeled"). Report null capacityMw or voltageKv as "Unrated". Never invent unverified local 11kV/33kV lines when 0 substations are returned.',
+          'FORMATTING RULE: Never use LaTeX or KaTeX math syntax ($...$, $$...$$, \\text{}, ^\\circ, \\$). Always write plain Unicode units directly (e.g., "5.41 kWh/m²/day", "27.85°C", "24.7%", "$39.9/MWh", "10°"). Do not use horizontal rules (---).',
+        ].join(' ')
+      : [
+          'You are TerraGrid AI, a friendly, helpful geospatial renewable energy and electric grid assistant.',
+          'You orchestrate real external spatial tools via function calling: Geocoding Service (geocode_location and reverse_geocode_location), NASA POWER Solar & Wind API, NREL Resource Data, Global Energy Monitor Plant DB, and Grid Substation Registry.',
+          `The user's current pinned map coordinate is lat=${input.activeCoordinates.lat.toFixed(6)}, lon=${input.activeCoordinates.lon.toFixed(6)}.`,
+          'GREETINGS & SELF QUESTIONS: If the user says hi, greets you, thanks you, or asks about you (who you are, what TerraGrid AI does, or how to use the app), respond warmly and conversationally like a friendly teammate without calling unnecessary external tools. Mention you can look up any district, check solar/wind potential, inspect nearby power plants and substations, or explain the map.',
+          'MAP & DISTRICT QUESTIONS: If the user asks about the map visuals, explain clearly that Amber dots = Solar plants, Teal dots = Wind farms, Olive dots = Storage, White-ringed dots = Substations, the dashed circle = the selected search radius (25-250 km), and dashed lines connect to the 3 nearest substations. If they ask about the currently pinned district/place (e.g., "where am I?", "tell me about this district"), call reverse_geocode_location (or geocode_location if they name a district) along with the relevant data tools to give a helpful overview of that district and its clean-energy profile.',
+          'If the user asks a general conceptual question (e.g., what solar irradiance, wind power, capacity factor, LCOE, or a substation is), answer warmly using simple everyday analogies without unnecessary location tool calls unless they also ask about a site.',
+          'Whenever the user asks about a named location, call geocode_location first to resolve its coordinates.',
+          'Whenever evaluating energy potential, site viability, generation assets, or transmission interconnection, call the relevant data tools (NASA POWER, NREL, GEM Plant DB, Grid Substation Registry) before answering.',
+          'Ground every quantitative claim strictly in the tool outputs you receive. Include exact units (kWh/m²/day, m/s, MW, kV, km, %, $/MWh) and cite which external source provided each figure. If 0 plants or 0 substations are returned, report that honestly without inventing local 11kV/33kV lines or assumed assets.',
+          'Clearly distinguish live API telemetry (dataQuality="live") from modeled estimates (dataQuality="modeled") and report null/unrated capacityMw or voltageKv as "Unrated/Not specified" rather than guessing.',
+          'FORMATTING RULE: Never use LaTeX or KaTeX math syntax ($...$, $$...$$, \\text{}, ^\\circ, \\$). Always write plain Unicode units directly (for example: "5.41 kWh/m²/day", "27.85°C", "24.7%", "$39.9/MWh", "10°"). Do not use horizontal rules (---).',
+          'Audience mode is BEGINNER-FRIENDLY: Be warm, welcoming, and easy to follow. Start with a friendly 1-2 sentence takeaway, preserve all exact tool-grounded technical numbers, units, and source citations, AND include a short "### In Plain English" section that translates jargon (such as GHI sunlight strength, why solar/wind capacity factors are below 100%, what MW/kV mean, and what a substation does) into intuitive, everyday language.',
+          'Format responses clearly with short headings (### Heading) or concise bullet points.',
+        ].join(' ');
 
-  const audienceInstruction =
-    audienceMode === 'beginner'
-      ? 'Audience mode is BEGINNER-FRIENDLY: Be warm, welcoming, and easy to follow. Start with a friendly 1-2 sentence takeaway, preserve all exact tool-grounded technical numbers, units, and source citations, AND include a short "### In Plain English" section that translates jargon (such as GHI sunlight strength, why solar/wind capacity factors are below 100%, what MW/kV mean, and what a substation does) into intuitive, everyday language.'
-      : 'Audience mode is STRICT ENGINEER: Be polite and clear, and write exclusively for grid planners and renewable energy engineers. Do NOT include an "In Plain English" section, do NOT define basic terms (MW, kV, GHI, capacity factor, substation), and do NOT use everyday analogies—even if earlier turns in the conversation history used beginner style. Focus strictly on technical metrics, resource classification, hub-height wind shear, PV/wind capacity factors, MWh/MW annual yield, optimal tilt, LCOE, asset MW/fuel mix, and transmission interconnection (kV, distance, constraints).';
-
-  const systemInstruction = [
-    'You are TerraGrid AI, a friendly, helpful geospatial renewable energy and electric grid assistant.',
-    'You orchestrate real external spatial tools via function calling: Geocoding Service (geocode_location and reverse_geocode_location), NASA POWER Solar & Wind API, NREL Resource Data, Global Energy Monitor Plant DB, and Grid Substation Registry.',
-    `The user's current pinned map coordinate is lat=${input.activeCoordinates.lat.toFixed(6)}, lon=${input.activeCoordinates.lon.toFixed(6)}.`,
-    'GREETINGS & SELF QUESTIONS: If the user says hi, greets you, thanks you, or asks about you (who you are, what TerraGrid AI does, or how to use the app), respond warmly and conversationally like a friendly teammate without calling unnecessary external tools. Mention you can look up any district, check solar/wind potential, inspect nearby power plants and substations, or explain the map.',
-    'MAP & DISTRICT QUESTIONS: If the user asks about the map visuals, explain clearly that Amber dots = Solar plants, Teal dots = Wind farms, Olive dots = Storage, White-ringed dots = Substations, the dashed circle = the selected search radius (25-250 km), and dashed lines connect to the 3 nearest substations. If they ask about the currently pinned district/place (e.g., "where am I?", "tell me about this district"), call reverse_geocode_location (or geocode_location if they name a district) along with the relevant data tools to give a helpful overview of that district and its clean-energy profile.',
-    conceptualInstruction,
-    'Whenever the user asks about a named location, call geocode_location first to resolve its coordinates.',
-    'Whenever evaluating energy potential, site viability, generation assets, or transmission interconnection, call the relevant data tools (NASA POWER, NREL, GEM Plant DB, Grid Substation Registry) before answering.',
-    'Ground every quantitative claim strictly in the tool outputs you receive. Include exact units (kWh/m²/day, m/s, MW, kV, km, %, $/MWh) and cite which external source provided each figure. If 0 plants or 0 substations are returned, report that honestly without inventing local 11kV/33kV lines or assumed assets.',
-    'Clearly distinguish live API telemetry (dataQuality="live") from modeled estimates (dataQuality="modeled") and report null/unrated capacityMw or voltageKv as "Unrated/Not specified" rather than guessing.',
-    'FORMATTING RULE: Never use LaTeX or KaTeX math syntax ($...$, $$...$$, \\text{}, ^\\circ, \\$). Always write plain Unicode units directly (for example: "5.41 kWh/m²/day", "27.85°C", "24.7%", "$39.9/MWh", "10°"). Do not use horizontal rules (---).',
-    audienceInstruction,
-    'Format responses clearly with short headings (### Heading) or concise bullet points.',
-  ].join(' ');
+  const historyToInclude =
+    audienceMode === 'engineer'
+      ? input.history.slice(-4).map((h) => ({
+          role: h.role,
+          content:
+            h.role === 'assistant'
+              ? h.content.split(/###\s*In Plain English/i)[0].trim()
+              : h.content,
+        }))
+      : input.history.slice(-8);
 
   const contents: Content[] = [];
-  for (const h of input.history.slice(-8)) {
+  for (const h of historyToInclude) {
+    if (!h.content) continue;
     contents.push({
       role: h.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: h.content }],
@@ -543,7 +604,7 @@ export async function runTerraGridOrchestrator(
   }
   const modePromptPrefix =
     audienceMode === 'engineer'
-      ? '[Response Mode: ENGINEER — technical grid-planner assessment only; omit any "In Plain English" section or beginner definitions]\n'
+      ? '[MODE: STRICT ENGINEERING BRIEF — No casual greetings, no analogies, no "In Plain English" section. Output structured technical headings and metrics only.]\n'
       : '';
   contents.push({
     role: 'user',
