@@ -119,6 +119,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  audienceMode?: AudienceMode;
   toolTraces?: ToolTrace[];
   spatialPayload?: EnrichedSpatialPayload;
   error?: string;

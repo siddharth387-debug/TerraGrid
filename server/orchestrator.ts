@@ -139,7 +139,7 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
 
 export interface ChatTurnInput {
   message: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  history: Array<{ role: 'user' | 'assistant'; content: string; audienceMode?: AudienceMode }>;
   activeCoordinates: Coordinates;
   audienceMode?: AudienceMode;
 }
@@ -710,16 +710,36 @@ export async function runTerraGridOrchestrator(
           'Format responses clearly with short headings (### Heading) or concise bullet points.',
         ].join(' ');
 
-  const historyToInclude =
-    audienceMode === 'engineer'
-      ? input.history.slice(-4).map((h) => ({
+  const isOppositeModeAssistantMessage = (
+    content: string,
+    msgMode: AudienceMode | undefined
+  ): boolean => {
+    if (msgMode && msgMode !== audienceMode) return true;
+    const trimmed = content.trim();
+    if (audienceMode === 'engineer') {
+      return (
+        /###\s*In Plain English/i.test(trimmed) ||
+        /^(?:Hey there|Hi there|Hello|Sure!|Great question|Think of)/i.test(trimmed)
+      );
+    }
+    return (
+      /###\s*(?:Engineering Site Assessment|Site Telemetry & Resource Classification|Yield, Capacity Factor & Economics|TerraGrid Engineering Console)/i.test(
+        trimmed
+      ) && !/###\s*In Plain English/i.test(trimmed)
+    );
+  };
+
+  const historyToInclude = input.history
+    .slice(audienceMode === 'engineer' ? -4 : -6)
+    .map((h) => {
+      if (h.role === 'assistant' && isOppositeModeAssistantMessage(h.content, h.audienceMode)) {
+        return {
           role: h.role,
-          content:
-            h.role === 'assistant'
-              ? h.content.split(/###\s*In Plain English/i)[0].trim()
-              : h.content,
-        }))
-      : input.history.slice(-8);
+          content: `[Earlier response answered under a different audience mode; strictly follow ${audienceMode.toUpperCase()} mode now.]`,
+        };
+      }
+      return h;
+    });
 
   const contents: Content[] = [];
   for (const h of historyToInclude) {
@@ -731,8 +751,8 @@ export async function runTerraGridOrchestrator(
   }
   const modePromptPrefix =
     audienceMode === 'engineer'
-      ? '[MODE: STRICT ENGINEERING BRIEF — No casual greetings, no analogies, no "In Plain English" section. Output structured technical headings and metrics only.]\n'
-      : '';
+      ? '[MODE: STRICT ENGINEERING BRIEF — No casual greetings, no analogies, no "In Plain English" section. Output strictly the 4 structured engineering headings and quantitative telemetry.]\n'
+      : '[MODE: BEGINNER-FRIENDLY (SIMPLE + TECHNICAL) — Start with a friendly 1-2 sentence takeaway, preserve exact metrics and source citations, and ALWAYS end with a "### In Plain English" section explaining terms simply.]\n';
 
   const toolTraces: ToolTrace[] = [];
   let targetCoords: Coordinates = { ...input.activeCoordinates };
@@ -838,9 +858,13 @@ export async function runTerraGridOrchestrator(
       powerPlants: compactPlantsForLlm(powerPlants),
       substations: compactSubstationsForLlm(substations),
     };
+    const modeEndingReminder =
+      audienceMode === 'engineer'
+        ? '\n[Format Check: STRICT ENGINEERING BRIEF ONLY — zero greetings, zero analogies, zero "In Plain English".]'
+        : '\n[Format Check: BEGINNER-FRIENDLY — warm 1-2 sentence takeaway + exact numbers + mandatory "### In Plain English" section.]';
     preloadedTelemetryPrompt = `\n\n[PRELOADED VERIFIED SITE TELEMETRY — All connectors have already executed for this target location. Answer directly from this verified data in one turn unless the user requested another location or custom filter.]\n${JSON.stringify(
       compactTelemetry
-    )}`;
+    )}${modeEndingReminder}`;
   }
 
   contents.push({

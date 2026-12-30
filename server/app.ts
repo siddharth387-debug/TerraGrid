@@ -137,7 +137,7 @@ export function createApiApp(): express.Express {
   app.post('/api/chat', chatRateLimiter, async (req, res) => {
     const body = req.body as {
       message?: unknown;
-      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      history?: Array<{ role: 'user' | 'assistant'; content: string; audienceMode?: AudienceMode }>;
       activeCoordinates?: { lat?: unknown; lon?: unknown };
       audienceMode?: unknown;
     };
@@ -161,6 +161,14 @@ export function createApiApp(): express.Express {
               typeof item.content === 'string'
           )
           .slice(-10)
+          .map((item) => ({
+            role: item.role,
+            content: item.content,
+            audienceMode:
+              item.audienceMode === 'engineer' || item.audienceMode === 'beginner'
+                ? item.audienceMode
+                : undefined,
+          }))
       : [];
 
     try {

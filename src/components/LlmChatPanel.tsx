@@ -168,6 +168,18 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
   const suggestedPrompts =
     audienceMode === 'engineer' ? ENGINEER_SUGGESTED_PROMPTS : BEGINNER_SUGGESTED_PROMPTS;
 
+  const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant' && !m.error);
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+  const inferredLastAssistantMode: AudienceMode | null = lastAssistantMsg
+    ? lastAssistantMsg.audienceMode ||
+      (/###\s*In Plain English/i.test(lastAssistantMsg.content) ? 'beginner' : 'engineer')
+    : null;
+  const hasModeMismatch =
+    !isSending &&
+    Boolean(lastUserMsg) &&
+    inferredLastAssistantMode !== null &&
+    inferredLastAssistantMode !== audienceMode;
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isSending]);
@@ -364,6 +376,23 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
         </div>
       </div>
 
+      {/* Mode Switched Helper Strip when existing replies used the other style */}
+      {hasModeMismatch && lastUserMsg && (
+        <div className="px-3.5 py-1.5 bg-[#EBF0E2]/70 border-b border-[#D4DACB] flex items-center justify-between gap-2 shrink-0">
+          <span className="text-[11px] text-[#3E5123]">
+            Next reply will use <strong>{audienceMode === 'engineer' ? 'Engineer' : 'Beginner'}</strong> mode.
+          </span>
+          <button
+            type="button"
+            onClick={() => onSendMessage(lastUserMsg.content)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-[#273317] hover:bg-[#3E5123] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-2.5 h-2.5" aria-hidden="true" />
+            <span>Re-answer as {audienceMode === 'engineer' ? 'Engineer' : 'Beginner'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Collapsible Chat History Drawer */}
       {showHistory && (
         <div className="bg-[#FFFFFF] border-b border-[#D4DACB] max-h-48 overflow-y-auto divide-y divide-[#EFEFE8] shrink-0">
@@ -465,7 +494,14 @@ export const LlmChatPanel: React.FC<LlmChatPanelProps> = ({
                   ) : (
                     <>
                       {renderFormattedText(msg.content)}
-                      <div className="flex justify-end pt-0.5">
+                      <div className="flex items-center justify-between pt-0.5">
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#F6F6F1] text-[#525E44] border border-[#EFEFE8]">
+                          {(msg.audienceMode ||
+                            (/###\s*In Plain English/i.test(msg.content) ? 'beginner' : 'engineer')) ===
+                          'engineer'
+                            ? 'Engineer Brief'
+                            : 'Simple + Technical'}
+                        </span>
                         <button
                           type="button"
                           onClick={() => handleCopyMessage(msg.id, msg.content)}

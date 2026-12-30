@@ -223,11 +223,13 @@ export default function App() {
       role: 'user',
       content: text,
       timestamp: new Date().toISOString(),
+      audienceMode,
     };
 
     const historyForApi = thread.messages.map((m) => ({
       role: m.role,
       content: m.content,
+      audienceMode: m.audienceMode,
     }));
 
     setThreads((prev) =>
@@ -271,6 +273,7 @@ export default function App() {
         role: 'assistant',
         content: data.reply,
         timestamp: new Date().toISOString(),
+        audienceMode,
         toolTraces: data.toolTraces,
         spatialPayload: data.spatialPayload,
       };

@@ -477,3 +477,77 @@ test('single-site query pre-enriches spatial telemetry and completes in one LLM 
   assert.equal(n1.annualGhiKwhM2Day, n2.annualGhiKwhM2Day);
   assert.equal(n2.cached, true);
 });
+
+test('runTerraGridOrchestrator isolates opposite-mode history when switching between beginner and engineer mid-chat', async () => {
+  resetModelCooldowns();
+  let capturedContents: Array<{ role?: string; parts?: Array<{ text?: string }> }> = [];
+
+  const captureAi = {
+    models: {
+      generateContent: async (req: {
+        contents: Array<{ role?: string; parts?: Array<{ text?: string }> }>;
+      }) => {
+        capturedContents = req.contents;
+        return {
+          text: 'Mode-aligned response ready.',
+          functionCalls: [],
+        };
+      },
+    },
+  } as unknown as GeminiModelsClient;
+
+  // Switch from beginner -> engineer in same thread
+  await runTerraGridOrchestrator(
+    {
+      message: 'Evaluate solar and wind potential here',
+      history: [
+        { role: 'user', content: 'Check solar here', audienceMode: 'beginner' },
+        {
+          role: 'assistant',
+          content: 'Hey there! Sunshine is strong here.\n### In Plain English\nThink of GHI like sunlight...',
+          audienceMode: 'beginner',
+        },
+      ],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'engineer',
+    },
+    captureAi
+  );
+
+  const engineerHistoryText = capturedContents
+    .slice(0, -1)
+    .map((c) => c.parts?.map((p) => p.text || '').join(' '))
+    .join('\n');
+  assert.doesNotMatch(engineerHistoryText, /Think of GHI like sunlight/);
+  assert.match(engineerHistoryText, /strictly follow ENGINEER mode/);
+  const lastEngineerPrompt = capturedContents[capturedContents.length - 1]?.parts?.[0]?.text || '';
+  assert.match(lastEngineerPrompt, /STRICT ENGINEERING BRIEF/);
+
+  // Switch from engineer -> beginner in same thread
+  await runTerraGridOrchestrator(
+    {
+      message: 'Evaluate solar and wind potential here',
+      history: [
+        { role: 'user', content: 'Evaluate telemetry', audienceMode: 'engineer' },
+        {
+          role: 'assistant',
+          content: '### Site Telemetry & Resource Classification\nGHI 5.81 kWh/m²/day.',
+          audienceMode: 'engineer',
+        },
+      ],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'beginner',
+    },
+    captureAi
+  );
+
+  const beginnerHistoryText = capturedContents
+    .slice(0, -1)
+    .map((c) => c.parts?.map((p) => p.text || '').join(' '))
+    .join('\n');
+  assert.doesNotMatch(beginnerHistoryText, /Site Telemetry & Resource Classification/);
+  assert.match(beginnerHistoryText, /strictly follow BEGINNER mode/);
+  const lastBeginnerPrompt = capturedContents[capturedContents.length - 1]?.parts?.[0]?.text || '';
+  assert.match(lastBeginnerPrompt, /MODE: BEGINNER-FRIENDLY/);
+  assert.match(lastBeginnerPrompt, /Format Check: BEGINNER-FRIENDLY/);
+});
