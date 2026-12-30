@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApiApp } from '../server/app.ts';
-import { geocodeQuery, haversineKm } from '../server/connectors.ts';
+import { geocodeQuery, fetchNasaPowerSolarWind, haversineKm } from '../server/connectors.ts';
 import {
   formatDeterministicSiteReport,
   type GeminiModelsClient,
+  getOrderedModelFallbackChain,
+  resetModelCooldowns,
   runTerraGridOrchestrator,
   sanitizeLlmFormatting,
 } from '../server/orchestrator.ts';
@@ -372,4 +374,106 @@ test('runTerraGridOrchestrator replies warmly to "hi" without geocoding as a pla
   assert.equal(districtResult.toolTraces[0].toolName, 'reverse_geocode_location');
   assert.ok(districtResult.spatialPayload?.locationLabel);
   assert.match(districtResult.reply, /Tiruvannamalai/);
+});
+
+test('model cooldown reorders failing models behind healthy models while preserving every fallback', async () => {
+  resetModelCooldowns();
+  const initialChain = getOrderedModelFallbackChain();
+  assert.ok(initialChain.length >= 3);
+  const firstModel = initialChain[0];
+  const secondModel = initialChain[1];
+
+  const seenModels: string[] = [];
+  const partialAi = {
+    models: {
+      generateContent: async (req: { model: string }) => {
+        seenModels.push(req.model);
+        if (req.model === firstModel) {
+          throw new Error('503 Service Unavailable');
+        }
+        return {
+          text: 'Direct greeting from TerraGrid AI!',
+          functionCalls: [],
+        };
+      },
+    },
+  } as unknown as GeminiModelsClient;
+
+  // Turn 1 hits firstModel (503) -> falls back to secondModel -> cools down firstModel
+  await runTerraGridOrchestrator(
+    {
+      message: 'hi',
+      history: [],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'beginner',
+    },
+    partialAi
+  );
+  assert.deepEqual(seenModels, [firstModel, secondModel]);
+
+  const reordered = getOrderedModelFallbackChain();
+  assert.equal(reordered.length, initialChain.length, 'No fallback model may be removed');
+  assert.equal(reordered[0], secondModel);
+  assert.equal(reordered[reordered.length - 1], firstModel);
+
+  // Turn 2 starts directly on secondModel without wasting time on cooled-down firstModel
+  seenModels.length = 0;
+  await runTerraGridOrchestrator(
+    {
+      message: 'hello',
+      history: [],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'beginner',
+    },
+    partialAi
+  );
+  assert.deepEqual(seenModels, [secondModel]);
+
+  resetModelCooldowns();
+});
+
+test('single-site query pre-enriches spatial telemetry and completes in one LLM call', async () => {
+  resetModelCooldowns();
+  spatialCache.clear();
+  let llmCalls = 0;
+  let capturedPrompt = '';
+
+  const oneShotAi = {
+    models: {
+      generateContent: async (req: { contents: Array<{ parts: Array<{ text?: string }> }> }) => {
+        llmCalls += 1;
+        const last = req.contents[req.contents.length - 1];
+        capturedPrompt = last?.parts?.map((p) => p.text || '').join(' ') || '';
+        return {
+          text: '### Site Telemetry & Resource Classification\nPreloaded Mojave assessment complete.',
+          functionCalls: [],
+        };
+      },
+    },
+  } as unknown as GeminiModelsClient;
+
+  const result = await runTerraGridOrchestrator(
+    {
+      message: 'Evaluate solar and wind potential for this site',
+      history: [],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'engineer',
+    },
+    oneShotAi
+  );
+
+  assert.equal(llmCalls, 1, 'Expected single Gemini round-trip with preloaded telemetry');
+  assert.match(capturedPrompt, /PRELOADED VERIFIED SITE TELEMETRY/);
+  assert.ok(result.spatialPayload?.nasaPower);
+  assert.ok(result.spatialPayload?.nrelResource);
+  assert.ok(result.toolTraces.length >= 4);
+
+  // Concurrent NASA POWER calls for an uncached cell return consistent results via in-flight deduplication
+  spatialCache.clear();
+  const [n1, n2] = await Promise.all([
+    fetchNasaPowerSolarWind(10.0728, 78.7795),
+    fetchNasaPowerSolarWind(10.0728, 78.7795),
+  ]);
+  assert.equal(n1.annualGhiKwhM2Day, n2.annualGhiKwhM2Day);
+  assert.equal(n2.cached, true);
 });

@@ -71,10 +71,10 @@ export const ArchitectureView: React.FC<ArchitectureViewProps> = ({ coordinates 
         <div className="bg-[#FFFFFF] border border-[#D4DACB] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-bold text-[#1C2314]">
-              TerraGrid AI System Architecture
+              Live Connector Health &amp; Data Pipeline
             </h1>
             <p className="text-xs text-[#525E44] mt-1">
-              Live 3-tier pipeline connecting the browser MapLibre GL &amp; Gemini Chat client to the Express API Gateway, Spatial Cache, and external energy datasets at{' '}
+              Real-time diagnostic probe connecting MapLibre GL &amp; Gemini Chat to the Express API Gateway, Spatial Cache, and external energy datasets at{' '}
               <span className="font-mono tabular-nums text-[#1C2314]">
                 {coordinates.lat.toFixed(4)}, {coordinates.lon.toFixed(4)}
               </span>
@@ -187,7 +187,7 @@ export const ArchitectureView: React.FC<ArchitectureViewProps> = ({ coordinates 
                     <Cpu className="w-4 h-4 text-[#273317]" aria-hidden="true" />
                   </div>
                   <p className="text-[11px] text-[#525E44]">
-                    Server-side @google/genai orchestration dispatching 5 structured geospatial tool declarations.
+                    Server-side @google/genai orchestration across 6 spatial tools, single-turn pre-enrichment, and a 5-minute soft circuit breaker.
                   </p>
                 </div>
 

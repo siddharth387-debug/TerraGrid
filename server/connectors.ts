@@ -191,7 +191,8 @@ export async function geocodeQuery(query: string): Promise<{ results: GeocodeRes
     return { results: cachedVal, cached: true };
   }
 
-  const providers = [geocodeWithNominatim, geocodeWithOpenMeteo, geocodeWithPhoton];
+  // Prefer Open-Meteo (~200ms, cloud-friendly) before Nominatim (often throttled on cloud IPs), keeping all fallbacks intact
+  const providers = [geocodeWithOpenMeteo, geocodeWithNominatim, geocodeWithPhoton];
   for (const provider of providers) {
     try {
       const results = await provider(trimmed);
@@ -369,6 +370,8 @@ function buildClimatologyFallback(lat: number, lon: number): NasaPowerData {
   };
 }
 
+const inflightNasaPromises = new Map<string, Promise<NasaPowerData>>();
+
 export async function fetchNasaPowerSolarWind(lat: number, lon: number): Promise<NasaPowerData> {
   const cell = spatialCache.formatGridCell(lat, lon, 2);
   const cacheKey = `nasapower:${cell}`;
@@ -377,76 +380,89 @@ export async function fetchNasaPowerSolarWind(lat: number, lon: number): Promise
     return { ...cached, cached: true };
   }
 
-  try {
-    const url = new URL('https://power.larc.nasa.gov/api/temporal/climatology/point');
-    url.searchParams.set('parameters', 'ALLSKY_SFC_SW_DWN,CLRSKY_SFC_SW_DWN,WS50M,WS10M,T2M');
-    url.searchParams.set('community', 'RE');
-    url.searchParams.set('longitude', lon.toFixed(4));
-    url.searchParams.set('latitude', lat.toFixed(4));
-    url.searchParams.set('format', 'JSON');
-
-    const res = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' } }, 8000);
-    if (!res.ok) {
-      throw new Error(`NASA POWER HTTP ${res.status}`);
-    }
-
-    const json = (await res.json()) as {
-      properties?: {
-        parameter?: Record<string, Record<string, number>>;
-      };
-    };
-
-    const param = json.properties?.parameter;
-    if (!param?.ALLSKY_SFC_SW_DWN || !param?.WS50M) {
-      throw new Error('NASA POWER incomplete payload');
-    }
-
-    const sanitize = (val: number | undefined, fallback: number) =>
-      val === undefined || val <= -900 ? fallback : Number(val.toFixed(2));
-
-    const monthly: MonthlyClimatology[] = MONTH_KEYS.map((mk, idx) => ({
-      month: MONTH_LABELS[idx],
-      ghiKwhM2Day: sanitize(param.ALLSKY_SFC_SW_DWN[mk], 4.5),
-      clearSkyKwhM2Day: sanitize(param.CLRSKY_SFC_SW_DWN?.[mk], 5.8),
-      windSpeed50m: sanitize(param.WS50M[mk], 6.0),
-      windSpeed10m: sanitize(param.WS10M?.[mk], 4.6),
-      tempC: sanitize(param.T2M?.[mk], 15.0),
-    }));
-
-    const data: NasaPowerData = {
-      lat: Number(lat.toFixed(6)),
-      lon: Number(lon.toFixed(6)),
-      annualGhiKwhM2Day: sanitize(param.ALLSKY_SFC_SW_DWN.ANN, monthly[0].ghiKwhM2Day),
-      annualClearSkyKwhM2Day: sanitize(param.CLRSKY_SFC_SW_DWN?.ANN, monthly[0].clearSkyKwhM2Day),
-      annualWindSpeed50m: sanitize(param.WS50M.ANN, monthly[0].windSpeed50m),
-      annualWindSpeed10m: sanitize(param.WS10M?.ANN, monthly[0].windSpeed10m),
-      annualTempC: sanitize(param.T2M?.ANN, monthly[0].tempC),
-      monthly,
-      source: 'NASA POWER Solar & Wind API (CERES/MERRA-2 Climatology)',
-      dataQuality: 'live',
-      cached: false,
-      fetchedAt: new Date().toISOString(),
-    };
-
-    spatialCache.set(
-      cacheKey,
-      'NASA POWER Solar & Wind API',
-      cell,
-      data,
-      `GHI ${data.annualGhiKwhM2Day} kWh/m²/d · Wind ${data.annualWindSpeed50m} m/s`
-    );
-    return data;
-  } catch {
-    const fallback = buildClimatologyFallback(lat, lon);
-    spatialCache.set(
-      cacheKey,
-      'NASA POWER Solar & Wind API',
-      cell,
-      fallback,
-      `GHI ${fallback.annualGhiKwhM2Day} kWh/m²/d (Model Fallback)`
-    );
-    return fallback;
+  const inflight = inflightNasaPromises.get(cacheKey);
+  if (inflight) {
+    const shared = await inflight;
+    return { ...shared, cached: true };
   }
+
+  const requestPromise = (async (): Promise<NasaPowerData> => {
+    try {
+      const url = new URL('https://power.larc.nasa.gov/api/temporal/climatology/point');
+      url.searchParams.set('parameters', 'ALLSKY_SFC_SW_DWN,CLRSKY_SFC_SW_DWN,WS50M,WS10M,T2M');
+      url.searchParams.set('community', 'RE');
+      url.searchParams.set('longitude', lon.toFixed(4));
+      url.searchParams.set('latitude', lat.toFixed(4));
+      url.searchParams.set('format', 'JSON');
+
+      const res = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' } }, 8000);
+      if (!res.ok) {
+        throw new Error(`NASA POWER HTTP ${res.status}`);
+      }
+
+      const json = (await res.json()) as {
+        properties?: {
+          parameter?: Record<string, Record<string, number>>;
+        };
+      };
+
+      const param = json.properties?.parameter;
+      if (!param?.ALLSKY_SFC_SW_DWN || !param?.WS50M) {
+        throw new Error('NASA POWER incomplete payload');
+      }
+
+      const sanitize = (val: number | undefined, fallback: number) =>
+        val === undefined || val <= -900 ? fallback : Number(val.toFixed(2));
+
+      const monthly: MonthlyClimatology[] = MONTH_KEYS.map((mk, idx) => ({
+        month: MONTH_LABELS[idx],
+        ghiKwhM2Day: sanitize(param.ALLSKY_SFC_SW_DWN[mk], 4.5),
+        clearSkyKwhM2Day: sanitize(param.CLRSKY_SFC_SW_DWN?.[mk], 5.8),
+        windSpeed50m: sanitize(param.WS50M[mk], 6.0),
+        windSpeed10m: sanitize(param.WS10M?.[mk], 4.6),
+        tempC: sanitize(param.T2M?.[mk], 15.0),
+      }));
+
+      const data: NasaPowerData = {
+        lat: Number(lat.toFixed(6)),
+        lon: Number(lon.toFixed(6)),
+        annualGhiKwhM2Day: sanitize(param.ALLSKY_SFC_SW_DWN.ANN, monthly[0].ghiKwhM2Day),
+        annualClearSkyKwhM2Day: sanitize(param.CLRSKY_SFC_SW_DWN?.ANN, monthly[0].clearSkyKwhM2Day),
+        annualWindSpeed50m: sanitize(param.WS50M.ANN, monthly[0].windSpeed50m),
+        annualWindSpeed10m: sanitize(param.WS10M?.ANN, monthly[0].windSpeed10m),
+        annualTempC: sanitize(param.T2M?.ANN, monthly[0].tempC),
+        monthly,
+        source: 'NASA POWER Solar & Wind API (CERES/MERRA-2 Climatology)',
+        dataQuality: 'live',
+        cached: false,
+        fetchedAt: new Date().toISOString(),
+      };
+
+      spatialCache.set(
+        cacheKey,
+        'NASA POWER Solar & Wind API',
+        cell,
+        data,
+        `GHI ${data.annualGhiKwhM2Day} kWh/m²/d · Wind ${data.annualWindSpeed50m} m/s`
+      );
+      return data;
+    } catch {
+      const fallback = buildClimatologyFallback(lat, lon);
+      spatialCache.set(
+        cacheKey,
+        'NASA POWER Solar & Wind API',
+        cell,
+        fallback,
+        `GHI ${fallback.annualGhiKwhM2Day} kWh/m²/d (Model Fallback)`
+      );
+      return fallback;
+    } finally {
+      inflightNasaPromises.delete(cacheKey);
+    }
+  })();
+
+  inflightNasaPromises.set(cacheKey, requestPromise);
+  return requestPromise;
 }
 
 export async function fetchNrelResourceData(lat: number, lon: number, nasaData?: NasaPowerData): Promise<NrelResourceData> {
@@ -638,7 +654,7 @@ async function executeOverpassQuery(
             },
             body: `data=${encodeURIComponent(overpassQuery)}`,
           },
-          7000
+          4000
         );
         if (!res.ok) continue;
         const json = (await res.json()) as { elements?: OverpassElement[] };

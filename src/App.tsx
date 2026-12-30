@@ -9,11 +9,8 @@ import { readJsonSafe } from './lib/http';
 const ResourceDataView = lazy(() =>
   import('./components/ResourceDataView').then((m) => ({ default: m.ResourceDataView }))
 );
-const SpatialCacheView = lazy(() =>
-  import('./components/SpatialCacheView').then((m) => ({ default: m.SpatialCacheView }))
-);
-const ArchitectureView = lazy(() =>
-  import('./components/ArchitectureView').then((m) => ({ default: m.ArchitectureView }))
+const SystemStatusView = lazy(() =>
+  import('./components/SystemStatusView').then((m) => ({ default: m.SystemStatusView }))
 );
 import type {
   AudienceMode,
@@ -355,8 +352,7 @@ export default function App() {
           [
             { id: 'workspace', label: 'Map Console' },
             { id: 'resources', label: 'Resource Data' },
-            { id: 'cache', label: 'Spatial Cache' },
-            { id: 'architecture', label: 'Architecture' },
+            { id: 'status', label: 'System Status' },
           ] as const
         ).map((item) => (
           <button
@@ -453,9 +449,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'cache' && <SpatialCacheView />}
-
-            {activeTab === 'architecture' && <ArchitectureView coordinates={coordinates} />}
+            {activeTab === 'status' && <SystemStatusView coordinates={coordinates} />}
           </Suspense>
         )}
       </main>

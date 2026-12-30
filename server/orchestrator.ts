@@ -29,7 +29,7 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 10_000,
+      timeout: 6_000,
       retryOptions: { attempts: 1 },
       headers: {
         'User-Agent': 'aistudio-build',
@@ -218,19 +218,46 @@ function isTransientOrModelError(err: unknown): boolean {
   );
 }
 
+const MODEL_COOLDOWN_MS = 5 * 60 * 1000;
+const modelCooldownUntil = new Map<string, number>();
+
+export function resetModelCooldowns(): void {
+  modelCooldownUntil.clear();
+}
+
+export function getOrderedModelFallbackChain(now = Date.now()): string[] {
+  const base = getModelFallbackChain();
+  const healthy: string[] = [];
+  const cooledDown: Array<{ model: string; until: number }> = [];
+
+  for (const model of base) {
+    const until = modelCooldownUntil.get(model) ?? 0;
+    if (until <= now) {
+      if (until > 0) modelCooldownUntil.delete(model);
+      healthy.push(model);
+    } else {
+      cooledDown.push({ model, until });
+    }
+  }
+
+  // Keep every fallback model in the chain; cooled-down models move to the end rather than being removed
+  cooledDown.sort((a, b) => a.until - b.until);
+  return [...healthy, ...cooledDown.map((entry) => entry.model)];
+}
+
 async function generateWithModelFallback(
   ai: GeminiModelsClient,
   contents: Content[],
   systemInstruction: string
 ) {
-  const models = getModelFallbackChain();
+  const models = getOrderedModelFallbackChain();
   const errors: string[] = [];
   let lastError: unknown;
 
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     try {
-      return await ai.models.generateContent({
+      const response = await ai.models.generateContent({
         model,
         contents,
         config: {
@@ -238,6 +265,8 @@ async function generateWithModelFallback(
           tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
         },
       });
+      modelCooldownUntil.delete(model);
+      return response;
     } catch (err) {
       lastError = err;
       const msg = formatGeminiErrorMessage(err);
@@ -247,8 +276,10 @@ async function generateWithModelFallback(
         throw err;
       }
 
+      modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
+
       if (i < models.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
     }
   }
@@ -310,6 +341,102 @@ function extractCandidatePlaceName(message: string): string | null {
     }
   }
   return null;
+}
+
+function compactNasaForLlm(data: NasaPowerData) {
+  const peakSolar = data.monthly.reduce(
+    (best, m) => (m.ghiKwhM2Day > best.ghiKwhM2Day ? m : best),
+    data.monthly[0]
+  );
+  const peakWind = data.monthly.reduce(
+    (best, m) => (m.windSpeed50m > best.windSpeed50m ? m : best),
+    data.monthly[0]
+  );
+  const lowestTemp = data.monthly.reduce((best, m) => (m.tempC < best.tempC ? m : best), data.monthly[0]);
+  const highestTemp = data.monthly.reduce((best, m) => (m.tempC > best.tempC ? m : best), data.monthly[0]);
+
+  return {
+    lat: data.lat,
+    lon: data.lon,
+    annualGhiKwhM2Day: data.annualGhiKwhM2Day,
+    annualClearSkyKwhM2Day: data.annualClearSkyKwhM2Day,
+    annualWindSpeed50m: data.annualWindSpeed50m,
+    annualWindSpeed10m: data.annualWindSpeed10m,
+    annualTempC: data.annualTempC,
+    peakGhiMonth: peakSolar ? { month: peakSolar.month, ghiKwhM2Day: peakSolar.ghiKwhM2Day } : undefined,
+    peakWindMonth: peakWind ? { month: peakWind.month, windSpeed50m: peakWind.windSpeed50m } : undefined,
+    tempRangeC:
+      lowestTemp && highestTemp
+        ? { minMonth: lowestTemp.month, minC: lowestTemp.tempC, maxMonth: highestTemp.month, maxC: highestTemp.tempC }
+        : undefined,
+    source: data.source,
+    dataQuality: data.dataQuality,
+    cached: data.cached,
+  };
+}
+
+function compactPlantsForLlm(plants: PowerPlant[]) {
+  return {
+    count: plants.length,
+    shown: Math.min(plants.length, 8),
+    plants: plants.slice(0, 8),
+  };
+}
+
+function compactSubstationsForLlm(substations: GridSubstation[]) {
+  return {
+    count: substations.length,
+    shown: Math.min(substations.length, 8),
+    substations: substations.slice(0, 8),
+  };
+}
+
+function shouldPreEnrichQuery(message: string): { preEnrich: boolean; placeCandidate: string | null } {
+  const trimmed = message.trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || isGreetingOrAssistantQuestion(trimmed)) {
+    return { preEnrich: false, placeCandidate: null };
+  }
+
+  // Leave multi-site comparisons and custom distance/voltage/capacity filters on the full interactive tool loop
+  if (/\b(compare|versus|vs\.?|difference between)\b/i.test(lower)) {
+    return { preEnrich: false, placeCandidate: null };
+  }
+  if (/\b\d+\s*(?:km|kilometers?|kv|kilovolts?|mw)\b/i.test(lower)) {
+    return { preEnrich: false, placeCandidate: null };
+  }
+
+  // Leave simple "which district/where am I" identity lookups lightweight
+  if (
+    /^\s*(?:which|what)\s+(?:district|city|town|state|country|region|county|place|location|coordinates?)\b/i.test(
+      lower
+    ) ||
+    /^\s*where\s+(?:am\s+i|is\s+this)\b/i.test(lower)
+  ) {
+    return { preEnrich: false, placeCandidate: null };
+  }
+
+  const placeCandidate = extractCandidatePlaceName(trimmed);
+  if (placeCandidate) {
+    return { preEnrich: true, placeCandidate };
+  }
+
+  const isPureConceptualQuestion =
+    /\b(what is|what does|what do|explain|define|meaning of|difference between)\b/i.test(lower) &&
+    !/\b(here|this site|this location|this area|this district|pinned|nearby|around|coordinates?|lat|lon)\b/i.test(
+      lower
+    );
+  if (isPureConceptualQuestion) {
+    return { preEnrich: false, placeCandidate: null };
+  }
+
+  const asksForSiteTelemetry =
+    /\b(solar|wind|irradiance|ghi|lcoe|capacity factor|yield|plant|substation|grid|interconnection|evaluate|assess|analyze|check|suitable|suitability|potential|status|report|tell me about this)\b/i.test(
+      lower
+    ) ||
+    /\b(here|this site|this location|this area|this district|pinned)\b/i.test(lower);
+
+  return { preEnrich: asksForSiteTelemetry, placeCandidate: null };
 }
 
 export function sanitizeLlmFormatting(text: string): string {
@@ -606,10 +733,6 @@ export async function runTerraGridOrchestrator(
     audienceMode === 'engineer'
       ? '[MODE: STRICT ENGINEERING BRIEF — No casual greetings, no analogies, no "In Plain English" section. Output structured technical headings and metrics only.]\n'
       : '';
-  contents.push({
-    role: 'user',
-    parts: [{ text: `${modePromptPrefix}${input.message}` }],
-  });
 
   const toolTraces: ToolTrace[] = [];
   let targetCoords: Coordinates = { ...input.activeCoordinates };
@@ -622,6 +745,108 @@ export async function runTerraGridOrchestrator(
   let cacheHits = 0;
   let cacheMisses = 0;
   let usedTools = false;
+
+  const preEnrichDecision = shouldPreEnrichQuery(input.message);
+  let preloadedTelemetryPrompt = '';
+
+  if (preEnrichDecision.preEnrich) {
+    if (preEnrichDecision.placeCandidate) {
+      const geoStart = Date.now();
+      const geo = await geocodeQuery(preEnrichDecision.placeCandidate);
+      if (geo.cached) cacheHits += 1;
+      else cacheMisses += 1;
+      if (geo.results[0]) {
+        targetCoords = { lat: geo.results[0].lat, lon: geo.results[0].lon };
+        resolvedLocationLabel = geo.results[0].displayName;
+        toolTraces.push({
+          id: `pre-geo-${Date.now()}`,
+          toolName: 'geocode_location',
+          sourceName: 'Geocoding Service',
+          cacheStatus: geo.cached ? 'HIT' : 'MISS',
+          durationMs: Date.now() - geoStart,
+          summary: `${geo.results[0].name} -> ${targetCoords.lat}, ${targetCoords.lon}`,
+          args: { query: preEnrichDecision.placeCandidate },
+        });
+      }
+    }
+
+    const enrichStart = Date.now();
+    const enriched = await getEnrichedSpatialIntel(targetCoords.lat, targetCoords.lon, effectiveRadiusKm);
+    const enrichMs = Date.now() - enrichStart;
+    usedTools = true;
+    targetCoords = enriched.coordinates;
+    resolvedLocationLabel = enriched.locationLabel || resolvedLocationLabel;
+    nasaPower = enriched.nasaPower;
+    nrelResource = enriched.nrelResource;
+    powerPlants = enriched.powerPlants;
+    substations = enriched.substations;
+    cacheHits += enriched.cacheSummary?.hits ?? 0;
+    cacheMisses += enriched.cacheSummary?.misses ?? 0;
+
+    if (nasaPower) {
+      toolTraces.push({
+        id: `pre-nasa-${Date.now()}`,
+        toolName: 'fetch_nasa_power_solar_wind',
+        sourceName: 'NASA POWER Solar & Wind API',
+        cacheStatus: nasaPower.cached ? 'HIT' : 'MISS',
+        durationMs: nasaPower.cached ? 1 : enrichMs,
+        summary: `GHI ${nasaPower.annualGhiKwhM2Day} kWh/m2/d · Wind ${nasaPower.annualWindSpeed50m} m/s`,
+        args: { lat: targetCoords.lat, lon: targetCoords.lon },
+      });
+    }
+    if (nrelResource) {
+      toolTraces.push({
+        id: `pre-nrel-${Date.now()}`,
+        toolName: 'fetch_nrel_resource_assessment',
+        sourceName: 'NREL Resource Data',
+        cacheStatus: nrelResource.cached ? 'HIT' : 'MISS',
+        durationMs: nrelResource.cached ? 1 : enrichMs,
+        summary: `PV CF ${nrelResource.pvCapacityFactorPct}% · Wind CF ${nrelResource.windCapacityFactorPct}%`,
+        args: { lat: targetCoords.lat, lon: targetCoords.lon },
+      });
+    }
+    toolTraces.push({
+      id: `pre-gem-${Date.now()}`,
+      toolName: 'search_gem_power_plants',
+      sourceName: 'Global Energy Monitor Plant DB',
+      cacheStatus: (enriched.cacheSummary?.hits ?? 0) > 0 ? 'HIT' : 'MISS',
+      durationMs: enrichMs,
+      summary: `${powerPlants.length} plants within ${effectiveRadiusKm} km`,
+      args: { lat: targetCoords.lat, lon: targetCoords.lon, radiusKm: effectiveRadiusKm },
+    });
+    const nearestSub = substations[0];
+    toolTraces.push({
+      id: `pre-sub-${Date.now()}`,
+      toolName: 'query_grid_substations',
+      sourceName: 'Grid Substation Registry',
+      cacheStatus: (enriched.cacheSummary?.hits ?? 0) > 0 ? 'HIT' : 'MISS',
+      durationMs: enrichMs,
+      summary: nearestSub
+        ? `${substations.length} substations · Nearest ${
+            nearestSub.voltageKv !== null ? `${nearestSub.voltageKv}kV` : 'Unrated'
+          } (${nearestSub.distanceKm} km)`
+        : 'No substations found in radius',
+      args: { lat: targetCoords.lat, lon: targetCoords.lon, radiusKm: effectiveRadiusKm },
+    });
+
+    const compactTelemetry = {
+      locationLabel: resolvedLocationLabel,
+      coordinates: targetCoords,
+      radiusKm: effectiveRadiusKm,
+      nasaPower: nasaPower ? compactNasaForLlm(nasaPower) : undefined,
+      nrelResource,
+      powerPlants: compactPlantsForLlm(powerPlants),
+      substations: compactSubstationsForLlm(substations),
+    };
+    preloadedTelemetryPrompt = `\n\n[PRELOADED VERIFIED SITE TELEMETRY — All connectors have already executed for this target location. Answer directly from this verified data in one turn unless the user requested another location or custom filter.]\n${JSON.stringify(
+      compactTelemetry
+    )}`;
+  }
+
+  contents.push({
+    role: 'user',
+    parts: [{ text: `${modePromptPrefix}${input.message}${preloadedTelemetryPrompt}` }],
+  });
 
   for (let step = 0; step < 5; step++) {
     let response;
@@ -730,7 +955,7 @@ export async function runTerraGridOrchestrator(
               if (data.cached) cacheHits += 1;
               else cacheMisses += 1;
               summary = `GHI ${data.annualGhiKwhM2Day} kWh/m2/d · Wind ${data.annualWindSpeed50m} m/s`;
-              resultObj = data;
+              resultObj = compactNasaForLlm(data);
               break;
             }
 
@@ -763,7 +988,7 @@ export async function runTerraGridOrchestrator(
               if (res.cached) cacheHits += 1;
               else cacheMisses += 1;
               summary = `${res.plants.length} plants within ${radiusKm} km`;
-              resultObj = { count: res.plants.length, plants: res.plants };
+              resultObj = compactPlantsForLlm(res.plants);
               break;
             }
 
@@ -786,7 +1011,7 @@ export async function runTerraGridOrchestrator(
                     nearest.voltageKv !== null ? `${nearest.voltageKv}kV` : 'Unrated'
                   } (${nearest.distanceKm} km)`
                 : 'No substations found in radius';
-              resultObj = { count: res.substations.length, substations: res.substations };
+              resultObj = compactSubstationsForLlm(res.substations);
               break;
             }
 
