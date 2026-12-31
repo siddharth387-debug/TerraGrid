@@ -29,7 +29,7 @@ function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 6_000,
+      timeout: 15_000,
       retryOptions: { attempts: 1 },
       headers: {
         'User-Agent': 'aistudio-build',
@@ -213,6 +213,8 @@ function isTransientOrModelError(err: unknown): boolean {
     msg.includes('overloaded') ||
     msg.includes('timed out') ||
     msg.includes('timeout') ||
+    msg.includes('etimedout') ||
+    msg.includes('deadline') ||
     msg.includes('abort') ||
     msg.includes('fetch failed')
   );

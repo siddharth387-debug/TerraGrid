@@ -551,3 +551,36 @@ test('runTerraGridOrchestrator isolates opposite-mode history when switching bet
   assert.match(lastBeginnerPrompt, /MODE: BEGINNER-FRIENDLY/);
   assert.match(lastBeginnerPrompt, /Format Check: BEGINNER-FRIENDLY/);
 });
+
+test('runTerraGridOrchestrator treats deadline errors as transient and falls back cleanly', async () => {
+  resetModelCooldowns();
+  const seenModels: string[] = [];
+  const deadlineThenSuccessAi = {
+    models: {
+      generateContent: async (req: { model: string }) => {
+        seenModels.push(req.model);
+        if (seenModels.length === 1) {
+          throw new Error('504 DEADLINE_EXCEEDED: Request deadline exceeded');
+        }
+        return {
+          text: 'Recovered cleanly after deadline on primary model.',
+          functionCalls: [],
+        };
+      },
+    },
+  } as unknown as GeminiModelsClient;
+
+  const result = await runTerraGridOrchestrator(
+    {
+      message: 'hi',
+      history: [],
+      activeCoordinates: { lat: 35.011, lon: -117.328 },
+      audienceMode: 'beginner',
+    },
+    deadlineThenSuccessAi
+  );
+
+  assert.equal(seenModels.length, 2);
+  assert.match(result.reply, /Recovered cleanly/);
+  resetModelCooldowns();
+});
